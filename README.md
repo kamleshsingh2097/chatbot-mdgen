@@ -299,7 +299,7 @@ pip install -r requirements.txt
 ```
 GEMINI_API_KEY=your-key-here
 GEMINI_ENDPOINT=https://generativelanguage.googleapis.com/v1beta/openai/
-GEMINI_MODEL=gemini-3.6-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 3. Put the generated site next to `rag_app.py` (or set `DOCUSAURUS_DIR` in `.env` to wherever it is)
