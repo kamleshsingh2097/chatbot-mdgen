@@ -1,0 +1,20 @@
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+myvenv/
+.env
+.git
+.gitignore
+*.faiss
+*.log
+*.md
+
+# Data directories and persistence files
+data/
+/data/
+**/records.json
+**/*.faiss
