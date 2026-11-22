@@ -9,8 +9,9 @@ from agents import (
     ModelSettings,function_tool
 )
 from agents.exceptions import ModelBehaviorError
-from models import AskResponse
-from store import KnowledgeStore,REFUSAL_DISTANCE
+from models import AskResponse,AskApiResponse,RetrievedSource
+from store import KnowledgeStore
+from mdx_loader import resolve_image_urls
 from logger_config import get_logger
 
 logger=get_logger(__name__)
@@ -25,12 +26,13 @@ def snippet_of(text, limit=12):
 
 
 AGENT_INSTRUCTIONS = """
-You are a company knowledge base assistant. You must return an AskResponse object.
+You are a documentation assistant for the product's Admin, Client and Public portals. You must return an AskResponse object.
 
 1. ROUTING:
 - Respond to greetings and small talk directly without calling tools.
-- If a question depends on chat history (e.g., uses pronouns like "it", "they"), first call `reformulate_question_from_history`, then call `search_vector_index`.
-- If the question is already standalone, call `search_vector_index` directly.
+- If a question depends on chat history (e.g., uses pronouns like "it", "they"), first call `reformulate_question_from_history`, then call `search_knowledge_base`.
+- If the question is already standalone, call `search_knowledge_base` directly.
+- Keep exact names from the user's question in the search query (page names, button labels, field names, API paths, codes). The search combines meaning-based and exact-keyword matching, so exact terms help.
 
 Example:
 History: "What is the remote work policy?"
@@ -39,12 +41,14 @@ Query: "Can employees work remotely every day?"
 
 2. RULES:
 - Answer using ONLY the retrieved chunks.
+- Each chunk has a `portal` (admin, client or public), a page `title` and a `section`. If the answer differs between portals, say which portal each part applies to.
+- For how-to questions, give the steps as a short numbered list and keep button and field names exactly as written in the chunk.
 - If context is missing, insufficient, or no chunks match, set answer exactly to: "I do not know based on the current knowledge base."
 
 3. FIELD POPULATION:
 - question: The user's input question.
 - answer: The final formulated response.
-- sources: List of SourceCitation objects (document, chunk_index, snippet, distance) corresponding to the search chunks used. Use [] for greetings, small talk, or refusals.
+- sources: ALWAYS return []. The server attaches the exact citations itself.
 - mode: "rag" (when context chunks are used), "direct" (for small talk/greetings), or "refusal" (when knowledge is not found).
 """
 
@@ -136,15 +140,24 @@ def make_contextualize_tool():
 
 
 
-def make_vector_search_tool(store: KnowledgeStore):
+def make_search_tool(store: KnowledgeStore, portal, sink):
+    """
+    Builds the search tool for ONE request.
+
+    store  : the KnowledgeStore (hidden from the LLM, which only sees the arguments below)
+    portal : optional portal filter from the API request (admin / client / public). The LLM cannot change it.
+    sink   : a list this tool appends the chunks it really returned to. After the agent finishes, those
+             chunks become the citations, so sources can never be invented or mis-copied by the LLM.
+    """
     @function_tool
-    def search_vector_index(standalone_query: str, top_k: int = 3):
+    def search_knowledge_base(standalone_query: str, top_k: int = 4):
         """
-        Search the vector index for relevant chunks using a complete, standalone question.
+        Search the documentation (hybrid: meaning-based vector search + exact-keyword BM25, merged with
+        Reciprocal Rank Fusion) using a complete, standalone question.
 
         STRICT USAGE CONDITIONS:
         - ONLY run this tool if the user query is completely standalone and self-contained
-          (i.e., it mentions specific subjects, policies, or topics without relying on pronouns).
+          (i.e., it mentions specific subjects, pages, or topics without relying on pronouns).
         - If the question contains ambiguous pronouns or references to previous turns
           (e.g., 'what about that?', 'how long does it take?'), DO NOT run this tool directly;
           reformulate the question first or use the context provided.
@@ -152,28 +165,55 @@ def make_vector_search_tool(store: KnowledgeStore):
 
         Args:
             standalone_query: A complete, fully qualified search question with clear context.
-            top_k: Number of chunks to retrieve (default: 3).
+            top_k: Number of chunks to retrieve (default: 4, max: 8).
         """
+        top_k = max(1, min(int(top_k), 8))
+        retrieved = store.search(standalone_query, k=top_k, portal=portal)
+        relevant = store.filter_relevant(retrieved)
+        logger.info("Retrieved %d chunks, %d passed the relevance gate", len(retrieved), len(relevant))
 
-        retrieved = store.search(standalone_query, k=3)
-        logger.info("relevvant chunks: "+str(retrieved))
-        relevant_chunks = [
+        if not relevant:
+            return {"answer": REFUSAL_ANSWER, "sources": []}
+
+        known = {(c["document"], c["chunk_index"]) for c in sink}
+        for chunk in relevant:
+            if (chunk["document"], chunk["chunk_index"]) not in known:
+                sink.append(chunk)
+
+        # The LLM must see the FULL chunk text (not just a snippet) to be able to answer from it.
+        return [
             {
-                "snippet": snippet_of(chunk["text"]),
+                "portal": chunk.get("portal", ""),
+                "title": chunk.get("title", chunk["document"]),
+                "section": chunk.get("section", ""),
                 "document": chunk["document"],
                 "chunk_index": chunk["chunk_index"],
-                "distance": chunk["distance"],
+                "text": chunk["text"],
             }
-            for chunk in retrieved
-            if chunk["distance"] <= REFUSAL_DISTANCE
+            for chunk in relevant
         ]
-        
-        if not relevant_chunks:
-            return {"answer": REFUSAL_ANSWER, "sources": []} 
-        logger.info("Retrieved %d total chunks, %d passed distance threshold", len(retrieved), len(relevant_chunks))
-        return relevant_chunks
 
-    return search_vector_index
+    return search_knowledge_base
+
+
+def build_sources(store: KnowledgeStore, chunks):
+    """Turn the retrieved chunk dicts into API citations (snippet, scores, screenshot URLs)."""
+    sources = []
+    for chunk in chunks:
+        sources.append(RetrievedSource(
+            document=chunk["document"],
+            chunk_index=chunk["chunk_index"],
+            snippet=snippet_of(chunk["text"]),
+            distance=chunk["distance"],
+            portal=chunk.get("portal", ""),
+            title=chunk.get("title", ""),
+            section=chunk.get("section", ""),
+            bm25_score=chunk.get("bm25_score", 0.0),
+            rrf_score=chunk.get("rrf_score", 0.0),
+            retrieved_by=chunk.get("retrieved_by", []),
+            images=resolve_image_urls(chunk.get("images", []), store.static_root),
+        ))
+    return sources
 
 
 class LLMClient:
@@ -197,9 +237,10 @@ class LLMClient:
         )
         set_default_openai_client(self.gemini_client, use_for_tracing=False)
 
-    async def generate_answer(self, store,history,question):
+    async def generate_answer(self, store,history,question,portal=None):
         reformulate_tool = make_contextualize_tool()
-        search_tool = make_vector_search_tool(store)
+        retrieved_chunks = []  # filled by the search tool during the run
+        search_tool = make_search_tool(store, portal, retrieved_chunks)
         agent = Agent(
             name="knowledge_agent",
             instructions=AGENT_INSTRUCTIONS,
@@ -232,10 +273,19 @@ class LLMClient:
     usage.total_tokens,
 )
 
-            return response.final_output
+            result = response.final_output
+            mode = result.mode
+            if mode == "rag" and not retrieved_chunks:
+                # The model claims it used the documents but the search returned nothing relevant.
+                # Do not let an ungrounded answer through.
+                logger.warning("mode=rag without retrieved chunks; converting to refusal")
+                return AskApiResponse(question=question, answer=REFUSAL_ANSWER, sources=[], mode="refusal")
+            # Citations come from what the tool really returned, not from what the LLM wrote.
+            sources = build_sources(store, retrieved_chunks) if mode == "rag" else []
+            return AskApiResponse(question=question, answer=result.answer, sources=sources, mode=mode)
         except ModelBehaviorError as e:#not proper response format
                 logger.error("LLM failed structured JSON output constraint: %s", e)
-                return AskResponse(
+                return AskApiResponse(
                     question=question,
                     answer="I encountered a problem formatting the response. Please rephrase your query.",
                     sources=[],
@@ -243,7 +293,7 @@ class LLMClient:
                 )
         except OpenAIError as e:#communication problem with llm service
                 logger.error("OpenAI/Gemini upstream API communication error: %s", e)
-                return AskResponse(
+                return AskApiResponse(
                     question=question,
                     answer="Upstream knowledge service is temporarily unavailable. Please try again shortly.",
                     sources=[],
