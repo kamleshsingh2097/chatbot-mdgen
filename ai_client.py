@@ -1,32 +1,32 @@
 import os
+import inspect
 from dotenv import load_dotenv
-from openai import AsyncOpenAI,OpenAIError
-from agents import (
-    Agent,
-    Runner,
-    set_default_openai_api, 
-    set_default_openai_client,
-    ModelSettings,function_tool
-)
-from agents.exceptions import ModelBehaviorError
-from models import AskResponse,AskApiResponse,RetrievedSource
+from google import genai
+from google.genai import types, errors
+from models import AskApiResponse,RetrievedSource
 from store import KnowledgeStore
 from mdx_loader import resolve_image_urls
 from logger_config import get_logger
 
 logger=get_logger(__name__)
 
- 
-def snippet_of(text, limit=12): 
-    words = text.split() 
-    if len(words) <= limit: 
-        return " ".join(words) 
-    return " ".join(words[:limit]) + " ..." 
- 
+# Number of chunks the search tool returns to the model (store.py already loaded .env above).
+TOP_K = int(os.getenv("TOP_K", "4"))
+# Safety limit: how many times the model may call tools before it has to answer.
+MAX_TOOL_ROUNDS = 4
+DEFAULT_MODEL = "gemini-3.6-flash"
+
+
+def snippet_of(text, limit=12):
+    words = text.split()
+    if len(words) <= limit:
+        return " ".join(words)
+    return " ".join(words[:limit]) + " ..."
+
 
 
 AGENT_INSTRUCTIONS = """
-You are a documentation assistant for the product's Admin, Client and Public portals. You must return an AskResponse object.
+You are a documentation assistant for the product's Admin, Client and Public portals.
 
 1. ROUTING:
 - Respond to greetings and small talk directly without calling tools.
@@ -43,19 +43,17 @@ Query: "Can employees work remotely every day?"
 - Answer using ONLY the retrieved chunks.
 - Each chunk has a `portal` (admin, client or public), a page `title` and a `section`. If the answer differs between portals, say which portal each part applies to.
 - For how-to questions, give the steps as a short numbered list and keep button and field names exactly as written in the chunk.
-- If context is missing, insufficient, or no chunks match, set answer exactly to: "I do not know based on the current knowledge base."
+- If context is missing, insufficient, or no chunks match, answer exactly: "I do not know based on the current knowledge base."
 
-3. FIELD POPULATION:
-- question: The user's input question.
-- answer: The final formulated response.
-- sources: ALWAYS return []. The server attaches the exact citations itself.
-- mode: "rag" (when context chunks are used), "direct" (for small talk/greetings), or "refusal" (when knowledge is not found).
+3. OUTPUT:
+- Reply with the final answer text only (plain text or simple markdown). Do not output JSON.
+- Do not write a list of sources. The server attaches the exact citations itself.
 """
 
 
 
 # RAG prompt template
-RAG_CONTEXT_TEMPLATE = """You are an AI knowledge assistant. 
+RAG_CONTEXT_TEMPLATE = """You are an AI knowledge assistant.
 Answer the user's question using the search tools provided.
 
 Conversation History:
@@ -73,6 +71,8 @@ Answer:"""
 REFUSAL_ANSWER = (
     "I do not know based on the current knowledge base."
 )
+EMPTY_ANSWER = "I could not generate an answer right now. Please try again."
+UPSTREAM_ERROR_ANSWER = "Upstream knowledge service is temporarily unavailable. Please try again shortly."
 
 
 # ============================================================
@@ -107,15 +107,28 @@ def build_prompt(question, history):
 
 
 # ============================================================
-# GENERATE ANSWER
+# TOOLS
 # ============================================================
 r'''
-A function tool can take inputs—in fact, it takes query: str and top_k: int = 3 directly from the LLM.
+The model can only fill in the arguments of a tool (for example the search query).
+Internal dependencies such as the store or the portal filter are NOT arguments: make_search_tool
+captures them in a closure, so the model can never change them.
 
-We used make_search_tool because the LLM should only provide query arguments, not internal application dependencies like store.
+With the google-genai SDK a tool has two parts:
+  1. a plain Python function that we run ourselves, and
+  2. a declaration (name + description + parameter schema) that tells Gemini the tool exists.
+The model answers with a "function call" (tool name + arguments); we run the function, send the
+result back, and repeat until the model replies with normal text (see LLMClient._chat_with_tools).
 '''
+class SearchTracker:
+    """Remembers what the search tool did during ONE request."""
+
+    def __init__(self):
+        self.searches = 0   # how many times the model called the search tool
+        self.chunks = []    # relevant chunks the tool returned (no duplicates); they become the citations
+
+
 def make_contextualize_tool():
-    @function_tool
     def reformulate_question_from_history(standalone_question: str) -> str:
         """
         Use this tool ONLY when the user's latest question depends on previous conversation history.
@@ -127,30 +140,25 @@ def make_contextualize_tool():
         USE THIS TOOL ONLY WHEN:
         - The user asks an ambiguous follow-up referencing prior conversation (e.g., using pronouns
           like "it", "they", "that policy", or relative phrases like "what about the second option?").
-
-        Args:
-            standalone_question: The rewritten question that replaces all vague pronouns or references
-                                 with the concrete nouns and facts established in the chat history.
         """
         logger.info("Reformulated question: %s", standalone_question)
-        # Returns the resolved standalone question back to the agent
+        # Returns the resolved standalone question back to the model
         return standalone_question
 
     return reformulate_question_from_history
 
 
 
-def make_search_tool(store: KnowledgeStore, portal, sink):
+def make_search_tool(store: KnowledgeStore, portal, tracker: SearchTracker):
     """
     Builds the search tool for ONE request.
 
-    store  : the KnowledgeStore (hidden from the LLM, which only sees the arguments below)
-    portal : optional portal filter from the API request (admin / client / public). The LLM cannot change it.
-    sink   : a list this tool appends the chunks it really returned to. After the agent finishes, those
-             chunks become the citations, so sources can never be invented or mis-copied by the LLM.
+    store   : the KnowledgeStore (hidden from the LLM, which only sees the argument below)
+    portal  : optional portal filter from the API request (admin / client / public). The LLM cannot change it.
+    tracker : the tool records here that it was called and which chunks it really returned. After the model
+              finishes, those chunks become the citations, so sources can never be invented or mis-copied by the LLM.
     """
-    @function_tool
-    def search_knowledge_base(standalone_query: str, top_k: int = 4):
+    def search_knowledge_base(standalone_query: str):
         """
         Search the documentation (hybrid: meaning-based vector search + exact-keyword BM25, merged with
         Reciprocal Rank Fusion) using a complete, standalone question.
@@ -162,23 +170,19 @@ def make_search_tool(store: KnowledgeStore, portal, sink):
           (e.g., 'what about that?', 'how long does it take?'), DO NOT run this tool directly;
           reformulate the question first or use the context provided.
         - DO NOT run this tool if the answer is already clear from the existing chunks.
-
-        Args:
-            standalone_query: A complete, fully qualified search question with clear context.
-            top_k: Number of chunks to retrieve (default: 4, max: 8).
         """
-        top_k = max(1, min(int(top_k), 8))
-        retrieved = store.search(standalone_query, k=top_k, portal=portal)
+        tracker.searches += 1
+        retrieved = store.search(standalone_query, k=TOP_K, portal=portal)
         relevant = store.filter_relevant(retrieved)
         logger.info("Retrieved %d chunks, %d passed the relevance gate", len(retrieved), len(relevant))
 
         if not relevant:
             return {"answer": REFUSAL_ANSWER, "sources": []}
 
-        known = {(c["document"], c["chunk_index"]) for c in sink}
+        known = {(c["document"], c["chunk_index"]) for c in tracker.chunks}
         for chunk in relevant:
             if (chunk["document"], chunk["chunk_index"]) not in known:
-                sink.append(chunk)
+                tracker.chunks.append(chunk)
 
         # The LLM must see the FULL chunk text (not just a snippet) to be able to answer from it.
         return [
@@ -194,6 +198,41 @@ def make_search_tool(store: KnowledgeStore, portal, sink):
         ]
 
     return search_knowledge_base
+
+
+def build_tool_declaration(reformulate_tool, search_tool):
+    """Tell Gemini which tools exist and what arguments they take (the descriptions are the tools' docstrings)."""
+    return types.Tool(function_declarations=[
+        types.FunctionDeclaration(
+            name=reformulate_tool.__name__,
+            description=inspect.cleandoc(reformulate_tool.__doc__),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "standalone_question": types.Schema(
+                        type=types.Type.STRING,
+                        description="The rewritten question that replaces all vague pronouns or references "
+                                    "with the concrete nouns and facts established in the chat history.",
+                    )
+                },
+                required=["standalone_question"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name=search_tool.__name__,
+            description=inspect.cleandoc(search_tool.__doc__),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "standalone_query": types.Schema(
+                        type=types.Type.STRING,
+                        description="A complete, fully qualified search question with clear context.",
+                    )
+                },
+                required=["standalone_query"],
+            ),
+        ),
+    ])
 
 
 def build_sources(store: KnowledgeStore, chunks):
@@ -216,93 +255,120 @@ def build_sources(store: KnowledgeStore, chunks):
     return sources
 
 
+# ============================================================
+# GENERATE ANSWER
+# ============================================================
 class LLMClient:
 
 
     def __init__(self):
         self.last_error = None
         load_dotenv()
-        os.environ["OPENAI_AGENTS_DISABLE_TRACING"] = "true"
 
-        self.api_key = os.getenv("GEMINI_API_KEY")
-        self.base_url = os.getenv("GEMINI_ENDPOINT")
-        self.model = os.getenv("GEMINI_MODEL")
+        self.api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not self.api_key:
+            raise RuntimeError("GEMINI_API_KEY is not set. Add it to the .env file.")
+        self.model = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
+        # Thinking models count their internal "thinking" tokens inside this limit, so keep it generous.
+        self.max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "4096"))
+        timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 
-        set_default_openai_api("chat_completions")
-
-        self.gemini_client = AsyncOpenAI(
+        # Google GenAI SDK (replaces the OpenAI SDK + openai-agents). No GEMINI_ENDPOINT is needed any more:
+        # the SDK talks to Gemini's own API directly. v1beta is pinned so behaviour is the same on every SDK version.
+        self.client = genai.Client(
             api_key=self.api_key,
-            base_url=self.base_url,
-            timeout=30,
+            http_options=types.HttpOptions(api_version="v1beta", timeout=int(timeout_seconds * 1000)),
         )
-        set_default_openai_client(self.gemini_client, use_for_tracing=False)
+
+    async def _chat_with_tools(self, contents, config, tools):
+        """
+        The tool loop (this is what the openai-agents `Runner` did for us before):
+
+            ask Gemini --> it asks for a tool --> we run the tool --> send the result back --> ask again
+            ... until Gemini answers with plain text (or MAX_TOOL_ROUNDS is reached).
+
+        Returns the last Gemini response and the total token usage.
+        """
+        usage = {"prompt": 0, "output": 0, "total": 0}
+        response = None
+        for round_number in range(MAX_TOOL_ROUNDS + 1):
+            response = await self.client.aio.models.generate_content(
+                model=self.model, contents=contents, config=config
+            )
+            meta = getattr(response, "usage_metadata", None)
+            if meta is not None:
+                usage["prompt"] += getattr(meta, "prompt_token_count", 0) or 0
+                usage["output"] += getattr(meta, "candidates_token_count", 0) or 0
+                usage["total"] += getattr(meta, "total_token_count", 0) or 0
+
+            calls = response.function_calls or []
+            if not calls or round_number == MAX_TOOL_ROUNDS:
+                break
+
+            # Keep the model's own turn exactly as returned (Gemini 3 needs its thought signatures back),
+            # then answer every requested call in ONE user turn, in the same order.
+            contents.append(response.candidates[0].content)
+            result_parts = []
+            for call in calls:
+                tool = tools.get(call.name)
+                if tool is None:
+                    result = {"error": f"Unknown tool: {call.name}"}
+                else:
+                    try:
+                        result = tool(**(call.args or {}))
+                    except Exception:
+                        logger.exception("Tool %s failed", call.name)
+                        result = {"error": "The tool failed. Answer without it or say you do not know."}
+                result_parts.append(types.Part.from_function_response(name=call.name, response={"result": result}))
+            contents.append(types.Content(role="user", parts=result_parts))
+        return response, usage
 
     async def generate_answer(self, store,history,question,portal=None):
         reformulate_tool = make_contextualize_tool()
-        retrieved_chunks = []  # filled by the search tool during the run
-        search_tool = make_search_tool(store, portal, retrieved_chunks)
-        agent = Agent(
-            name="knowledge_agent",
-            instructions=AGENT_INSTRUCTIONS,
-            model=self.model,
-            model_settings=ModelSettings(max_tokens=1500),
-            output_type=AskResponse,
-            tools=[reformulate_tool,search_tool]
+        tracker = SearchTracker()  # filled by the search tool during the run
+        search_tool = make_search_tool(store, portal, tracker)
+        tools = {fn.__name__: fn for fn in (reformulate_tool, search_tool)}
+
+        config = types.GenerateContentConfig(
+            system_instruction=AGENT_INSTRUCTIONS,
+            tools=[build_tool_declaration(reformulate_tool, search_tool)],
+            max_output_tokens=self.max_output_tokens,
+            # We run the tool loop ourselves (see _chat_with_tools), so the SDK must not do it as well.
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         que_with_history=build_prompt(question,history)
+        contents = [types.Content(role="user", parts=[types.Part.from_text(text=que_with_history)])]
         try:
-            response = await Runner.run(
-                agent,
-                input=que_with_history
-            )
-            logger.info("response was :"+str(response.raw_responses))
-            logger.info("response was :"+str(response.to_input_list()))
-            # In short: raw_responses is an outbox log of what the
-            #  model produced, while to_input_list() is the full
-            #  chat transcript representing the state of the
-            #  conversation.
+            response, usage = await self._chat_with_tools(contents, config, tools)
+        except errors.APIError as e:#communication problem with the Gemini API (network, quota, bad key/model...)
+            self.last_error = e
+            logger.error("Gemini API error (code=%s): %s", getattr(e, "code", None), e)
+            return AskApiResponse(question=question, answer=UPSTREAM_ERROR_ANSWER, sources=[], mode="refusal")
 
-            #in to_input_list-> The agent framework converted your
-            # Python list into a string and tagged it as 'type':
-            # 'function_call_output'.
-            usage = response.context_wrapper.usage
-            logger.info(
-    "Agent run completed. Input tokens: %s | Output tokens: %s | Total tokens: %s",
-    usage.input_tokens,
-    usage.output_tokens,
-    usage.total_tokens,
-)
+        logger.info(
+            "Gemini run completed. Input tokens: %s | Output tokens: %s | Total tokens: %s",
+            usage["prompt"], usage["output"], usage["total"],
+        )
 
-            result = response.final_output
-            mode = result.mode
-            if mode == "rag" and not retrieved_chunks:
-                # The model claims it used the documents but the search returned nothing relevant.
-                # Do not let an ungrounded answer through.
-                logger.warning("mode=rag without retrieved chunks; converting to refusal")
-                return AskApiResponse(question=question, answer=REFUSAL_ANSWER, sources=[], mode="refusal")
-            # Citations come from what the tool really returned, not from what the LLM wrote.
-            sources = build_sources(store, retrieved_chunks) if mode == "rag" else []
-            return AskApiResponse(question=question, answer=result.answer, sources=sources, mode=mode)
-        except ModelBehaviorError as e:#not proper response format
-                logger.error("LLM failed structured JSON output constraint: %s", e)
-                return AskApiResponse(
-                    question=question,
-                    answer="I encountered a problem formatting the response. Please rephrase your query.",
-                    sources=[],
-                    mode="refusal",
-                )
-        except OpenAIError as e:#communication problem with llm service
-                logger.error("OpenAI/Gemini upstream API communication error: %s", e)
-                return AskApiResponse(
-                    question=question,
-                    answer="Upstream knowledge service is temporarily unavailable. Please try again shortly.",
-                    sources=[],
-                    mode="refusal",
-                )
+        text = "" if response.function_calls else (response.text or "").strip()
 
-
-    
-    
+        # The MODE is decided here, from what really happened, not from what the LLM claims:
+        #   no search at all            -> "direct"  (greeting / small talk)
+        #   searched, nothing relevant  -> "refusal"
+        #   searched, chunks used       -> "rag" (citations come from those chunks)
+        if not text:
+            logger.warning("Gemini returned no text (finish/tool-round limit)")
+            return AskApiResponse(question=question, answer=EMPTY_ANSWER, sources=[], mode="refusal")
+        if text == REFUSAL_ANSWER:
+            return AskApiResponse(question=question, answer=REFUSAL_ANSWER, sources=[], mode="refusal")
+        if tracker.searches == 0:
+            return AskApiResponse(question=question, answer=text, sources=[], mode="direct")
+        if not tracker.chunks:
+            # The search found nothing relevant, so an answer would be ungrounded. Do not let it through.
+            return AskApiResponse(question=question, answer=REFUSAL_ANSWER, sources=[], mode="refusal")
+        return AskApiResponse(
+            question=question, answer=text, sources=build_sources(store, tracker.chunks), mode="rag"
+        )
 
 r'''
 

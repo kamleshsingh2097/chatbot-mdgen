@@ -22,7 +22,7 @@
 |                                 |                             | 2. Build Prompt Template        |
 | 3. UTF-8 Byte Decode            |                             |    (History + Current Query)    |
 |    |---> [Fail] -> 400 Error    |                             |                                 |
-|                                 |                             | 3. Initialize Agent & Runner    |
+|                                 |                             | 3. Build tools + Gemini config  |
 | 4. Text Chunking                |                             |    (Max tokens = 1500)          |
 |    (heading-aware, 120 / 20)    |                             +----------------+----------------+
 |                                 |                                              |
@@ -65,10 +65,10 @@
                                                                                 +---------------------------------+
                                                                                 |    RESPONSE & HISTORY UPDATE    |
                                                                                 +---------------------------------+
-                                                                                | 1. Enforce Structured Output    |
-                                                                                |    Schema: AskResponse          |
-                                                                                |    - ModelBehaviorError catch   |
-                                                                                |    - OpenAIError catch          |
+                                                                                | 1. Tool loop (google-genai)     |
+                                                                                |    Mode set by the server       |
+                                                                                |    - Gemini APIError caught     |
+                                                                                |    - Tool errors caught         |
                                                                                 |                                 |
                                                                                 | 2. Update In-Memory History:    |
                                                                                 |    chat_history.append(user)    |
@@ -146,7 +146,8 @@ Designed cleanly to prevent circular imports across modules:
 Pure data schemas powered by Pydantic with zero internal dependencies on other project modules:
 * **`AskRequest`**: Validates incoming queries via a `field_validator` — strips whitespace, rejects empty/whitespace-only content, and enforces a 300-word limit.
 * **`SourceCitation`**: Structured provenance output (`document`, `chunk_index`, `snippet`, `distance`).
-* **`AskResponse`**: Outbound payload contract (`question`, `answer`, `sources`, `mode`).
+* **`AskApiResponse`** / **`RetrievedSource`**: Outbound payload contract (`question`, `answer`, `sources`, `mode`; each source also has portal, title, section, scores and screenshot URLs).
+* **`AskResponse`**: The old structured-output schema from the OpenAI Agents version. It is no longer used by `ai_client.py` and is kept only for reference.
 
 ### `hybrid.py` (new)
 Dependency-free keyword search and fusion:
@@ -173,14 +174,15 @@ Manages the vector operations, text chunking, and persistence layer:
 
 ### `ai_client.py`
 Orchestrates agent decisions, tool invocation, and LLM communication:
-* Connects via `AsyncOpenAI`, pointed at Gemini's OpenAI-compatible endpoint (`GEMINI_ENDPOINT`, `GEMINI_API_KEY`, `GEMINI_MODEL`) using the `openai-agents` SDK's `set_default_openai_client` / `set_default_openai_api("chat_completions")`.
+* Uses the **Google GenAI SDK** (`google-genai`): `genai.Client(api_key=...)` with the async `client.aio.models.generate_content()`. Settings: `GEMINI_API_KEY`, `GEMINI_MODEL`. No endpoint URL is needed, and the OpenAI SDK / `openai-agents` are no longer used.
+* **The tool loop is written explicitly** (`LLMClient._chat_with_tools`): ask Gemini, run the tool it requests, send the result back, repeat until it answers with plain text (max `MAX_TOOL_ROUNDS = 4`). The SDK's own automatic function calling is switched off, so a failing tool or an unknown tool name is reported back to the model instead of crashing the request.
 * **Agent Tools** (built as closures so the LLM only ever sees LLM-safe arguments, never internal objects like `store`):
   * `reformulate_question_from_history(standalone_question)`: Rewrites ambiguous, pronoun-laden follow-ups into a self-contained query.
-  * `search_knowledge_base(standalone_query, top_k=4)`: hybrid search through `store.search()`, then `store.filter_relevant()`; returns the **full text** of each kept chunk plus its portal / title / section, or a fixed refusal payload when nothing survives. The portal filter comes from the API request, not from the LLM.
-* **Citations are built by the server**, from the chunks the search tool really returned (`build_sources()`), including scores and screenshot URLs. The LLM is told to return `sources: []`. If the model answers with `mode="rag"` but nothing was retrieved, the answer is turned into a refusal.
-* **`LLMClient.generate_answer()`**: Builds the history-aware prompt (`build_prompt`), runs the `Agent` via `Runner.run()` with `output_type=AskResponse` and `max_tokens=1500`, logs token usage, and gracefully degrades on:
-  * `ModelBehaviorError` — malformed/unparsable structured output.
-  * `OpenAIError` — upstream connectivity or timeout failures.
+  * `search_knowledge_base(standalone_query)`: hybrid search (returns `TOP_K` chunks, default 4) through `store.search()`, then `store.filter_relevant()`; returns the **full text** of each kept chunk plus its portal / title / section, or a fixed refusal payload when nothing survives. The portal filter comes from the API request, not from the LLM.
+* **Citations are built by the server**, from the chunks the search tool really returned (`build_sources()`), including scores and screenshot URLs. The model only writes the answer text. The **mode is decided by the server** from what really happened: no search = `direct`, searched but nothing relevant = `refusal` (even if the model wrote an answer), searched and chunks used = `rag`.
+* **`LLMClient.generate_answer()`**: Builds the history-aware prompt (`build_prompt`), runs the tool loop with `max_output_tokens=4096` (`MAX_OUTPUT_TOKENS`), logs token usage, and gracefully degrades on:
+  * `errors.APIError` — Gemini connectivity, quota, bad key or bad model name.
+  * Empty model text or too many tool rounds — a short "try again" message.
 
 ### `rag_app.py`
 FastAPI web application entry point:
@@ -228,10 +230,10 @@ Establishes a unified application-wide logging format (timestamps, logger origin
    * Rejects questions exceeding a 300-word limit.
 3. **Execution Setup**: The endpoint forwards the validated question and the current in-memory `chat_history` to `pipeline.answer()`.
 4. **Prompt Preparation**: `build_prompt()` formats prior turns (`build_history`) and the current question into `RAG_CONTEXT_TEMPLATE`.
-5. **Agent Execution (`Runner.run`)** — governed by `AGENT_INSTRUCTIONS`:
+5. **Model Execution (tool loop with `google-genai`)** — governed by `AGENT_INSTRUCTIONS`:
    * **Case A: Small Talk / Greeting**
-     * The agent answers directly without invoking any tool.
-     * **Output**: `AskResponse(mode="direct", sources=[], answer="...")`
+     * The model answers directly without invoking any tool.
+     * **Output**: `AskApiResponse(mode="direct", sources=[], answer="...")`
    * **Case B: Ambiguous / Contextual Query**
      * Detects unanchored pronouns or follow-up references (e.g., "Can I do that every day?").
      * Calls `reformulate_question_from_history` to produce a standalone query, then routes it to vector search.
@@ -239,17 +241,17 @@ Establishes a unified application-wide logging format (timestamps, logger origin
      * Calls `search_knowledge_base(standalone_query, top_k=4)` directly.
      * The tool runs vector search and BM25, fuses them with RRF, and keeps only chunks that pass the relevance gate (`distance <= REFUSAL_DISTANCE` or `bm25_score >= BM25_MIN_SCORE`).
    * **Case D: Grounding & Synthesis**
-     * **Valid Context Found**: The agent synthesizes an answer grounded exclusively in the retrieved chunks.
-       * **Output**: `AskResponse(mode="rag", sources=[SourceCitation(...)], answer="...")`
+     * **Valid Context Found**: The model synthesizes an answer grounded exclusively in the retrieved chunks.
+       * **Output**: `AskApiResponse(mode="rag", sources=[RetrievedSource(...)], answer="...")`
      * **No Context Survives Threshold**: The tool returns a fixed refusal payload.
-       * **Output**: `AskResponse(mode="refusal", sources=[], answer="I do not know based on the current knowledge base.")`
+       * **Output**: `AskApiResponse(mode="refusal", sources=[], answer="I do not know based on the current knowledge base.")`
 6. **Error Safeguards** (in `LLMClient.generate_answer`):
-   * **`ModelBehaviorError`**: Structured-output/schema mismatches are caught and converted into a `refusal`-mode `AskResponse` instead of raising a `500`.
-   * **`OpenAIError`**: Upstream connection drops or timeouts are caught and converted into a `refusal`-mode `AskResponse`.
+   * **`errors.APIError`**: Gemini connection drops, timeouts, quota or key problems are caught and converted into a `refusal`-mode `AskApiResponse` instead of raising a `500`.
+   * **Tool errors**: an exception inside a tool, or an unknown tool name, is sent back to the model as an error result.
 7. **History Update**:
    * Appends `{"role": "user", "content": request.question}` to `chat_history`.
    * Appends `{"role": "assistant", "content": result.answer}` to `chat_history`.
-8. **Client Response**: Serializes the `AskResponse` model into JSON and returns `200 OK`.
+8. **Client Response**: Serializes the `AskApiResponse` model into JSON and returns `200 OK`.
 
 ---
 
@@ -270,9 +272,11 @@ Establishes a unified application-wide logging format (timestamps, logger origin
 
 | Variable          | Default                                                              | Purpose                                            |
 |-------------------|-----------------------------------------------------------------------|-----------------------------------------------------|
-| `GEMINI_API_KEY`  | *(required)*                                                          | API key for the Gemini OpenAI-compatible endpoint.  |
-| `GEMINI_ENDPOINT` | *(required)* use `https://generativelanguage.googleapis.com/v1beta/openai/` | Base URL for the LLM client. If it is missing the client would call OpenAI instead of Gemini. |
-| `GEMINI_MODEL`    | *(required)* e.g. `gemini-3.6-flash`                                  | Model name passed to the Agent.                     |
+| `GEMINI_API_KEY`  | *(required)*                                                          | Google AI Studio / Gemini API key (`GOOGLE_API_KEY` also works). |
+| `GEMINI_MODEL`    | `gemini-3.6-flash`                                                    | Gemini model id used for answers.                   |
+| `MAX_OUTPUT_TOKENS` | `4096`                                                              | Output limit. Thinking models count their thinking tokens inside it, so do not set it too low. |
+| `LLM_TIMEOUT_SECONDS` | `60`                                                              | Timeout for each Gemini request.                    |
+| `TOP_K`           | `4`                                                                   | Chunks the search tool returns to the model.        |
 | `STORAGE_DIR`     | `<project_dir>/data`                                                  | Directory for `records.json` and `index.faiss`.     |
 | `DOCUSAURUS_DIR`  | `<project_dir>/docusaurus`                                            | Folder containing `docs/<portal>/...` and `static/...`. |
 | `AUTO_SYNC`       | `true`                                                                | Sync the docs folder when the app starts.           |
@@ -290,7 +294,7 @@ Local development reads these from a `.env` file via `python-dotenv`.
 
 ## 6. Running the Project (locally)
 
-1. Install dependencies
+1. Install dependencies (Python 3.11 or newer is required by `google-genai`)
 ```bash
 pip install -r requirements.txt
 ```
@@ -298,8 +302,7 @@ pip install -r requirements.txt
 2. Create a `.env` file next to `rag_app.py`
 ```
 GEMINI_API_KEY=your-key-here
-GEMINI_ENDPOINT=https://generativelanguage.googleapis.com/v1beta/openai/
-GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_MODEL=gemini-3.6-flash
 ```
 
 3. Put the generated site next to `rag_app.py` (or set `DOCUSAURUS_DIR` in `.env` to wherever it is)

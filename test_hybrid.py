@@ -4,8 +4,9 @@ Offline tests for the hybrid (vector + BM25 + RRF) upgrade and the docusaurus in
 Run:   python test_hybrid.py          (no pytest needed)   or   python -m pytest test_hybrid.py
 
 * The embedding model is replaced by a tiny deterministic fake, so nothing is downloaded and no API key is used.
-* faiss / openai / agents are replaced by stand-ins ONLY if they are not installed. When the real faiss is
+* faiss and google-genai are replaced by stand-ins ONLY if they are not installed. When the real faiss is
   installed it is used, which also checks that the FAISS calls in store.py are valid.
+* The Gemini API is never called: tests script the model's replies (function calls / text) themselves.
 """
 
 import asyncio
@@ -92,39 +93,57 @@ except ImportError:
     _f.read_index = _read_index
     sys.modules["faiss"] = _f
 
-STUBBED_AGENTS = False
+STUBBED_GENAI = False
 try:
-    import agents  # noqa: F401
-    import openai  # noqa: F401
+    from google import genai  # noqa: F401
+    from google.genai import types as _gtypes, errors as _gerrors  # noqa: F401
 except ImportError:
-    STUBBED_AGENTS = True
-    _agents = types.ModuleType("agents")
-    _agents.Agent = lambda **kw: types.SimpleNamespace(**kw)
-    _agents.Runner = types.SimpleNamespace(run=None)  # replaced per test
-    _agents.set_default_openai_api = lambda *a, **k: None
-    _agents.set_default_openai_client = lambda *a, **k: None
-    _agents.ModelSettings = lambda **kw: kw
-    _agents.function_tool = lambda fn: fn  # the real one wraps fn; here we call the function directly
-    _agents_exc = types.ModuleType("agents.exceptions")
+    STUBBED_GENAI = True
 
-    class _ModelBehaviorError(Exception):
-        pass
+    class _Obj:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
 
-    _agents_exc.ModelBehaviorError = _ModelBehaviorError
-    _agents.exceptions = _agents_exc
-    sys.modules["agents"] = _agents
-    sys.modules["agents.exceptions"] = _agents_exc
-    _openai = types.ModuleType("openai")
-    _openai.AsyncOpenAI = lambda **kw: object()
+    class _Part(_Obj):
+        @classmethod
+        def from_text(cls, text):
+            return cls(text=text)
 
-    class _OpenAIError(Exception):
-        pass
+        @classmethod
+        def from_function_response(cls, *, name, response):
+            return cls(function_response=types.SimpleNamespace(name=name, response=response))
 
-    _openai.OpenAIError = _OpenAIError
-    sys.modules["openai"] = _openai
+    class _APIError(Exception):
+        code = None
 
-import hybrid as hybrid  # noqa: E402
-import mdx_loader as mdx_loader  # noqa: E402
+    class _Client:
+        def __init__(self, api_key=None, http_options=None):
+            self.aio = types.SimpleNamespace(models=types.SimpleNamespace(generate_content=None))
+
+    _types = types.ModuleType("google.genai.types")
+    for _name in ("HttpOptions", "GenerateContentConfig", "AutomaticFunctionCallingConfig", "Tool",
+                  "FunctionDeclaration", "Schema", "Content"):
+        setattr(_types, _name, _Obj)
+    _types.Part = _Part
+    _types.Type = types.SimpleNamespace(OBJECT="OBJECT", STRING="STRING")
+    _errors = types.ModuleType("google.genai.errors")
+    _errors.APIError = _APIError
+    _genai = types.ModuleType("google.genai")
+    _genai.Client = _Client
+    _genai.types = _types
+    _genai.errors = _errors
+    try:
+        import google as _google
+    except ImportError:
+        _google = types.ModuleType("google")
+        sys.modules["google"] = _google
+    _google.genai = _genai
+    sys.modules["google.genai"] = _genai
+    sys.modules["google.genai.types"] = _types
+    sys.modules["google.genai.errors"] = _errors
+
+import hybrid  # noqa: E402
+import mdx_loader  # noqa: E402
 import store as store_module  # noqa: E402
 from store import KnowledgeStore  # noqa: E402
 
@@ -419,63 +438,160 @@ def test_upload_markdown_with_portal():
 
 
 # ---------------------------------------------------------------------------
-# ai_client.py (only when the agents SDK is stubbed; with the real SDK function_tool wraps the function)
+# ai_client.py (Google GenAI SDK). The model's replies are scripted, Gemini is never called.
 # ---------------------------------------------------------------------------
-def test_search_tool_and_citations():
-    if not STUBBED_AGENTS:
-        print("  (skipped: real agents SDK installed)")
-        return
-    import ai_client as ai_client
+os.environ.setdefault("GEMINI_API_KEY", "test-key")
+
+
+def fake_response(text=None, calls=None, tokens=(10, 5, 15)):
+    """What client.aio.models.generate_content returns: either tool calls or text."""
+    function_calls = [types.SimpleNamespace(name=n, args=a) for n, a in (calls or [])]
+    return types.SimpleNamespace(
+        function_calls=function_calls or None,
+        text=text,
+        candidates=[types.SimpleNamespace(content=types.SimpleNamespace(role="model", parts=["model turn"]))],
+        usage_metadata=types.SimpleNamespace(
+            prompt_token_count=tokens[0], candidates_token_count=tokens[1], total_token_count=tokens[2]),
+    )
+
+
+def make_llm(replies):
+    """LLMClient whose Gemini client replays `replies` in order (a reply may be an Exception to raise)."""
+    import ai_client
+    llm = ai_client.LLMClient()
+    seen = []  # one entry per call to Gemini: (contents snapshot, config)
+
+    async def generate_content(model, contents, config):
+        seen.append((list(contents), config))
+        reply = replies[min(len(seen) - 1, len(replies) - 1)]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    llm.client = types.SimpleNamespace(aio=types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content)))
+    return llm, seen
+
+
+def test_tool_declarations():
+    import ai_client
+    tool = ai_client.build_tool_declaration(ai_client.make_contextualize_tool(),
+                                            ai_client.make_search_tool(None, None, ai_client.SearchTracker()))
+    names = [d.name for d in tool.function_declarations]
+    assert names == ["reformulate_question_from_history", "search_knowledge_base"]
+    assert all(d.description for d in tool.function_declarations)
+
+
+def test_search_tool_and_tracker():
+    import ai_client
     with tempfile.TemporaryDirectory() as tmp:
         store = new_store(tmp)
         store.sync_docusaurus()
-        sink = []
-        tool = ai_client.make_search_tool(store, "admin", sink)
-        out = tool("how do I reset my password", 4)
+        tracker = ai_client.SearchTracker()
+        tool = ai_client.make_search_tool(store, "admin", tracker)
+        out = tool("how do I reset my password")
         assert isinstance(out, list) and out
         assert all(o["portal"] == "admin" for o in out) and all("text" in o for o in out)  # full text, admin only
-        assert len(sink) == len(out)
-        tool("how do I reset my password", 4)  # same chunks again must not duplicate
-        assert len(sink) == len(out)
-        refused = tool("quantum flux capacitor banana", 4)
+        assert tracker.searches == 1 and len(tracker.chunks) == len(out)
+        tool("how do I reset my password")  # same chunks again must not duplicate
+        assert tracker.searches == 2 and len(tracker.chunks) == len(out)
+        refused = tool("quantum flux capacitor banana")
         assert refused == {"answer": ai_client.REFUSAL_ANSWER, "sources": []}
-        sources = ai_client.build_sources(store, sink)
+        sources = ai_client.build_sources(store, tracker.chunks)
         assert any(s.images == ["/static/img/admin/reset-password.png"] for s in sources)
 
 
-def test_generate_answer_uses_server_side_citations_and_blocks_ungrounded_rag():
-    if not STUBBED_AGENTS:
-        print("  (skipped: real agents SDK installed)")
-        return
-    import ai_client as ai_client
-    from models import AskResponse
+def test_rag_flow_with_function_call_round_trip():
+    import ai_client
     with tempfile.TemporaryDirectory() as tmp:
         store = new_store(tmp)
         store.sync_docusaurus()
-        client = ai_client.LLMClient()
+        llm, seen = make_llm([
+            fake_response(calls=[("search_knowledge_base", {"standalone_query": "how do I reset my password"})]),
+            fake_response(text="Use the Forgot password link."),
+        ])
+        history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "earlier answer"}]
+        res = asyncio.run(llm.generate_answer(store, history, "how do I reset my password", portal="admin"))
+        assert res.mode == "rag" and res.answer == "Use the Forgot password link."
+        assert res.question == "how do I reset my password"
+        assert res.sources and all(s.portal == "admin" for s in res.sources)
+        assert any(s.images for s in res.sources)
+        assert len(seen) == 2
+        # first request: prompt contains the history, system prompt is set, SDK auto-calling is switched off
+        first_contents, config = seen[0]
+        assert "Assistant: earlier answer" in first_contents[0].parts[0].text
+        assert "documentation assistant" in config.system_instruction
+        assert config.automatic_function_calling.disable is True
+        # second request: the model's turn and our function response were appended, in that order
+        second_contents, _ = seen[1]
+        assert len(second_contents) == 3
+        fr = second_contents[2].parts[0].function_response
+        assert fr.name == "search_knowledge_base" and "text" in fr.response["result"][0]
 
-        async def run_with_search(agent, input):
-            search = [t for t in agent.tools if t.__name__ == "search_knowledge_base"][0]
-            search("how do I reset my password", 3)
-            usage = types.SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2)
-            return types.SimpleNamespace(
-                raw_responses=[], to_input_list=lambda: [], context_wrapper=types.SimpleNamespace(usage=usage),
-                final_output=AskResponse(question="rewritten", answer="Use Forgot password.", sources=[], mode="rag"))
 
-        ai_client.Runner.run = run_with_search
-        res = asyncio.run(client.generate_answer(store, [], "how do I reset my password", portal="admin"))
-        assert res.mode == "rag" and res.sources and res.question == "how do I reset my password"
-        assert all(s.portal == "admin" for s in res.sources)
+def test_small_talk_is_direct():
+    llm, _ = make_llm([fake_response(text="Hello! How can I help?")])
+    res = asyncio.run(llm.generate_answer(None, [], "hi"))
+    assert res.mode == "direct" and res.sources == [] and res.answer == "Hello! How can I help?"
 
-        async def run_without_search(agent, input):
-            usage = types.SimpleNamespace(input_tokens=1, output_tokens=1, total_tokens=2)
-            return types.SimpleNamespace(
-                raw_responses=[], to_input_list=lambda: [], context_wrapper=types.SimpleNamespace(usage=usage),
-                final_output=AskResponse(question="q", answer="Made up answer", sources=[], mode="rag"))
 
-        ai_client.Runner.run = run_without_search
-        res = asyncio.run(client.generate_answer(store, [], "anything", portal=None))
+def test_nothing_relevant_forces_refusal_even_if_model_makes_up_an_answer():
+    import ai_client
+    with tempfile.TemporaryDirectory() as tmp:
+        store = new_store(tmp)
+        store.sync_docusaurus()
+        llm, seen = make_llm([
+            fake_response(calls=[("search_knowledge_base", {"standalone_query": "quantum flux capacitor banana"})]),
+            fake_response(text="The flux capacitor needs 1.21 gigawatts."),
+        ])
+        res = asyncio.run(llm.generate_answer(store, [], "quantum flux capacitor banana"))
         assert res.mode == "refusal" and res.answer == ai_client.REFUSAL_ANSWER and res.sources == []
+
+
+def test_model_refusal_text_is_a_refusal():
+    import ai_client
+    llm, _ = make_llm([fake_response(text=ai_client.REFUSAL_ANSWER)])
+    res = asyncio.run(llm.generate_answer(None, [], "something"))
+    assert res.mode == "refusal" and res.sources == []
+
+
+def test_api_error_gives_friendly_message():
+    import ai_client
+
+    class Boom(ai_client.errors.APIError):
+        def __init__(self):
+            Exception.__init__(self, "boom")
+            self.code = 503
+
+    llm, _ = make_llm([Boom()])
+    res = asyncio.run(llm.generate_answer(None, [], "anything"))
+    assert res.mode == "refusal" and res.answer == ai_client.UPSTREAM_ERROR_ANSWER
+
+
+def test_failing_and_unknown_tools_do_not_crash_the_request():
+    with tempfile.TemporaryDirectory() as tmp:
+        store = new_store(tmp)
+        store.sync_docusaurus()
+        llm, seen = make_llm([
+            fake_response(calls=[("nope", {}), ("search_knowledge_base", {})]),  # unknown tool + missing argument
+            fake_response(text="Sorry, I could not look that up."),
+        ])
+        res = asyncio.run(llm.generate_answer(store, [], "anything"))
+        assert res.answer == "Sorry, I could not look that up."
+        parts = seen[1][0][2].parts
+        assert len(parts) == 2 and all("error" in p.function_response.response["result"] for p in parts)
+
+
+def test_empty_text_and_runaway_tool_loop():
+    import ai_client
+    llm, _ = make_llm([fake_response(text="")])
+    res = asyncio.run(llm.generate_answer(None, [], "x"))
+    assert res.answer == ai_client.EMPTY_ANSWER and res.mode == "refusal"
+
+    loop = fake_response(calls=[("reformulate_question_from_history", {"standalone_question": "again"})])
+    llm, seen = make_llm([loop])  # the model asks for a tool forever
+    res = asyncio.run(llm.generate_answer(None, [], "x"))
+    assert len(seen) == ai_client.MAX_TOOL_ROUNDS + 1  # stops after the limit instead of looping forever
+    assert res.answer == ai_client.EMPTY_ANSWER
 
 
 if __name__ == "__main__":
