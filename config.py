@@ -1,0 +1,80 @@
+"""
+Centralized configuration loader reading from .env.
+Every module imports settings from here instead of calling os.getenv() directly.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
+
+ALLOWED_PORTALS: tuple[str, ...] = ("client", "public", "admin")
+
+
+def _get_list(env_name: str, default: str) -> list[str]:
+    raw_value = os.getenv(env_name, default)
+    return [item.strip() for item in raw_value.split(",") if item.strip()]
+
+
+class Settings:
+    # LLM settings
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    MAX_OUTPUT_TOKENS: int = int(os.getenv("MAX_OUTPUT_TOKENS", "4096"))
+    LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+
+    # Phase 2 OpenAI-compatible settings (inactive when LLM_PROVIDER=gemini)
+    LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "")
+    LLM_API_KEY: str = os.getenv("LLM_API_KEY", "")
+    LLM_MODEL: str = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+
+    # Embeddings & retrieval
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+    RETRIEVAL_MODE: str = os.getenv("RETRIEVAL_MODE", "hybrid").strip().lower()
+    TOP_K: int = int(os.getenv("TOP_K", "4"))
+    CANDIDATES: int = int(os.getenv("CANDIDATES", "20"))
+    RRF_K: int = int(os.getenv("RRF_K", "60"))
+    VECTOR_WEIGHT: float = float(os.getenv("VECTOR_WEIGHT", "1.0"))
+    BM25_WEIGHT: float = float(os.getenv("BM25_WEIGHT", "1.0"))
+    REFUSAL_DISTANCE: float = float(os.getenv("REFUSAL_DISTANCE", "1.4"))
+    BM25_MIN_SCORE: float = float(os.getenv("BM25_MIN_SCORE", "3.0"))
+    CHUNK_WORDS: int = int(os.getenv("CHUNK_WORDS", "160"))
+    CHUNK_OVERLAP: int = int(os.getenv("CHUNK_OVERLAP", "25"))
+
+    # Paths
+    DOCUSAURUS_DIR: Path = Path(os.getenv("DOCUSAURUS_DIR", str(BASE_DIR / "docusaurus"))).resolve()
+    INDEXES_DIR: Path = Path(os.getenv("INDEXES_DIR", str(BASE_DIR / "data" / "indexes"))).resolve()
+    LOGS_DIR: Path = Path(os.getenv("LOGS_DIR", str(BASE_DIR / "logs"))).resolve()
+    AUTO_SYNC: bool = os.getenv("AUTO_SYNC", "true").strip().lower() in ("1", "true", "yes")
+
+    # Strict per-portal keys
+    PORTAL_KEYS: dict[str, str] = {
+        "client": os.getenv("PORTAL_KEY_CLIENT", ""),
+        "public": os.getenv("PORTAL_KEY_PUBLIC", ""),
+        "admin": os.getenv("PORTAL_KEY_ADMIN", ""),
+    }
+    SYNC_ADMIN_KEY: str = os.getenv("SYNC_ADMIN_KEY", "")
+
+    # Per-portal Docusaurus base URLs for citation links
+    PORTAL_BASE_URLS: dict[str, str] = {
+        "client": os.getenv("BASE_URL_CLIENT", "/client").rstrip("/"),
+        "public": os.getenv("BASE_URL_PUBLIC", "/public").rstrip("/"),
+        "admin": os.getenv("BASE_URL_ADMIN", "/admin").rstrip("/"),
+    }
+
+    # Network & guardrails
+    CORS_ORIGINS: list[str] = _get_list(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://localhost:3001,http://localhost:3002,http://127.0.0.1:3000",
+    )
+    RATE_LIMIT_REQUESTS: int = int(os.getenv("RATE_LIMIT_REQUESTS", "30"))
+    RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+    MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "6"))
+
+
+settings = Settings()

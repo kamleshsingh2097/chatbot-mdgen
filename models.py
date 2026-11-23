@@ -1,9 +1,29 @@
-from pydantic import Field,BaseModel,field_validator
+"""
+Pydantic v2 request and response schemas for the multi-portal chatbot API.
+"""
 
-class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1, description="User question")
-    # Optional: restrict the search to one portal (admin / client / public). None = search everything.
-    portal: str | None = Field(default=None, description="Limit answers to one docs portal")
+from __future__ import annotations
+
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator
+
+from config import settings
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Current user question")
+    portal_id: Literal["client", "public", "admin"] = Field(
+        ..., description="Target portal (strictly isolated)"
+    )
+    history: list[ChatTurn] = Field(
+        default_factory=list,
+        description="Previous conversation turns (last 4-6 turns)",
+    )
 
     @field_validator("question")
     @classmethod
@@ -11,58 +31,47 @@ class AskRequest(BaseModel):
         trimmed = value.strip()
         if not trimmed:
             raise ValueError("Question cannot be empty or whitespace only.")
-
         word_count = len(trimmed.split())
         if word_count > 300:
             raise ValueError(
                 f"Question exceeds the 300-word limit (currently {word_count} words)."
             )
-
         return trimmed
 
-    @field_validator("portal")
+    @field_validator("history")
     @classmethod
-    def normalize_portal(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip().lower()
-        return value or None
+    def cap_history(cls, turns: list[ChatTurn]) -> list[ChatTurn]:
+        max_messages = settings.MAX_HISTORY_TURNS * 2
+        if len(turns) > max_messages:
+            return turns[-max_messages:]
+        return turns
 
 
-# ---------------------------------------------------------------------------
-# Schema the LLM must fill in (Agent output_type). Keep it small and simple:
-# every extra field is one more thing the model could copy wrongly.
-# ---------------------------------------------------------------------------
-class SourceCitation(BaseModel):
+class RetrievedSource(BaseModel):
     document: str
     chunk_index: int
-    snippet: str
-    distance: float
-
-
-class AskResponse(BaseModel):
-    question: str
-    answer: str
-    sources: list[SourceCitation]
-    mode: str
-
-
-# ---------------------------------------------------------------------------
-# Schema returned to the API caller. The citations here are NOT written by the LLM:
-# the server builds them from the chunks the search tool really returned.
-# ---------------------------------------------------------------------------
-class RetrievedSource(SourceCitation):
-    portal: str = ""
+    portal: str
     title: str = ""
     section: str = ""
+    url: str = ""  # Clickable Docusaurus URL (e.g., /client/user-guide/home#page-features)
+    snippet: str = ""
+    distance: float = 0.0
     bm25_score: float = 0.0
     rrf_score: float = 0.0
-    retrieved_by: list[str] = Field(default_factory=list)  # ["vector"], ["bm25"] or both
-    images: list[str] = Field(default_factory=list)  # screenshot URLs served under /static
+    retrieved_by: list[str] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list)
 
 
-class AskApiResponse(BaseModel):
+class TokenUsage(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class ChatResponse(BaseModel):
     question: str
     answer: str
-    sources: list[RetrievedSource]
-    mode: str
+    portal_id: str
+    sources: list[RetrievedSource] = Field(default_factory=list)
+    mode: Literal["rag", "direct", "refusal"]
+    usage: TokenUsage = Field(default_factory=TokenUsage)

@@ -3,9 +3,13 @@ uvicorn==0.52.4
 python-multipart==0.0.32
 python-dotenv==1.2.3
 pydantic==2.13.4
+PyYAML==6.0.2
 numpy==2.4.6
 faiss-cpu==1.15.0
 sentence-transformers==6.0.1
 google-genai>=2.0.0,<3.0.0
+
+# Phase 2 only (uncomment when switching to openai/gpt-oss-120b):
+# openai>=1.60.0
 
 #pip install -r requirements.txt for installing dependencies
