@@ -44,7 +44,6 @@ class Settings:
     REFUSAL_DISTANCE: float = float(os.getenv("REFUSAL_DISTANCE", "1.4"))
     BM25_MIN_SCORE: float = float(os.getenv("BM25_MIN_SCORE", "3.0"))
     CHUNK_WORDS: int = int(os.getenv("CHUNK_WORDS", "160"))
-    CHUNK_OVERLAP: int = int(os.getenv("CHUNK_OVERLAP", "25"))
 
     # Paths
     DOCUSAURUS_DIR: Path = Path(os.getenv("DOCUSAURUS_DIR", str(BASE_DIR / "docusaurus"))).resolve()
@@ -74,6 +73,8 @@ class Settings:
     )
     RATE_LIMIT_REQUESTS: int = int(os.getenv("RATE_LIMIT_REQUESTS", "30"))
     RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+    # Only trust X-Forwarded-For when running behind a proxy that sets/overwrites it.
+    TRUST_PROXY: bool = os.getenv("TRUST_PROXY", "false").strip().lower() in ("1", "true", "yes")
     MAX_HISTORY_TURNS: int = int(os.getenv("MAX_HISTORY_TURNS", "6"))
 
 

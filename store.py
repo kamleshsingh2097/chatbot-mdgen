@@ -55,6 +55,7 @@ class PortalStore(BaseVectorStore, BaseRetriever):
 
         self.portal_id = portal_id
         self.embedder = embedder
+        self.model_name = getattr(embedder, "model_name", "unknown")
         self.docs_root = Path(docs_root or (settings.DOCUSAURUS_DIR / "docs"))
         self.storage_dir = Path(indexes_dir or settings.INDEXES_DIR) / portal_id
         self.storage_dir.mkdir(parents=True, exist_ok=True)
@@ -155,6 +156,7 @@ class PortalStore(BaseVectorStore, BaseRetriever):
             "hash": doc.content_hash,
             "title": doc.title,
             "chunks": len(new_records),
+            "model": self.model_name,
         }
         return len(new_records)
 
@@ -164,13 +166,14 @@ class PortalStore(BaseVectorStore, BaseRetriever):
         keep_indices = [i for i, r in enumerate(self.records) if r["document"] not in doc_names]
 
         if self.index is not None:
-            dim = self.index.d
-            total = self.index.ntotal
-            all_vectors = self.index.reconstruct_n(0, total) if total else np.zeros((0, dim), dtype="float32")
-            rebuilt_index = faiss.IndexFlatL2(dim)
             if keep_indices:
+                all_vectors = self.index.reconstruct_n(0, self.index.ntotal)
+                rebuilt_index = faiss.IndexFlatL2(self.index.d)
                 rebuilt_index.add(np.ascontiguousarray(all_vectors[keep_indices], dtype="float32"))
-            self.index = rebuilt_index
+                self.index = rebuilt_index
+            else:
+                # Nothing kept: next add creates a fresh index (allows a new embedding dimension).
+                self.index = None
 
         self.records = [self.records[i] for i in keep_indices]
         for name in doc_names:
@@ -183,7 +186,6 @@ class PortalStore(BaseVectorStore, BaseRetriever):
             docs_root=self.docs_root,
             portal=self.portal_id,
             chunk_size=settings.CHUNK_WORDS,
-            overlap=settings.CHUNK_OVERLAP,
         )
 
         existing_names = set(self.manifest.keys())
@@ -191,7 +193,10 @@ class PortalStore(BaseVectorStore, BaseRetriever):
         added = {n for n in found if n not in existing_names}
         updated = {
             n for n in found
-            if n in existing_names and self.manifest[n].get("hash") != found[n].content_hash
+            if n in existing_names and (
+                self.manifest[n].get("hash") != found[n].content_hash
+                or self.manifest[n].get("model") != self.model_name
+            )
         }
 
         self._remove_documents(removed | updated)

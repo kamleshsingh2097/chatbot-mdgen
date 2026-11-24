@@ -5,7 +5,7 @@ FastAPI multi-portal Documentation Chatbot backend (Phase 1).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, Header, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -76,7 +76,10 @@ def health():
 def sync_portals(portal_id: str | None = Query(default=None)):
     """Incrementally sync one portal or all portals from docusaurus/docs/."""
     if portal_id and portal_id not in ALLOWED_PORTALS:
-        return {"error": f"Invalid portal_id '{portal_id}'. Allowed: {list(ALLOWED_PORTALS)}"}
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid portal_id '{portal_id}'. Allowed: {list(ALLOWED_PORTALS)}",
+        )
     return registry.sync_all(portal_id=portal_id)
 
 

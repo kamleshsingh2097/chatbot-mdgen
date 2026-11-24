@@ -45,7 +45,7 @@ _limiter = SlidingWindowRateLimiter(
 
 def enforce_rate_limit(request: Request) -> None:
     """FastAPI dependency that rate-limits callers by IP address."""
-    forwarded_for = request.headers.get("X-Forwarded-For")
+    forwarded_for = request.headers.get("X-Forwarded-For") if settings.TRUST_PROXY else None
     if forwarded_for:
         client_ip = forwarded_for.split(",")[0].strip()
     elif request.client:

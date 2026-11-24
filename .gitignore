@@ -16,4 +16,4 @@ data/
 **/*.faiss
 /rag_using_grep/upload/
 /rag_using_grep/chats/
-
+logs/

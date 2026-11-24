@@ -198,7 +198,6 @@ def parse_document(
     name: str,
     raw_text: str,
     chunk_size: int,
-    overlap: int,
     portal: str | None = None,
 ) -> LoadedDoc:
     parts = Path(name).parts
@@ -245,7 +244,7 @@ def parse_document(
             })
 
     digest = hashlib.sha256(
-        f"{chunk_size}|{overlap}|{MIN_SECTION_WORDS}|{doc_portal}|".encode()
+        f"{chunk_size}|{MIN_SECTION_WORDS}|{doc_portal}|".encode()
         + raw_text.encode("utf-8")
     ).hexdigest()
 
@@ -266,7 +265,6 @@ def load_portal_docs(
     docs_root: Path,
     portal: str,
     chunk_size: int,
-    overlap: int,
 ) -> dict[str, LoadedDoc]:
     """Scan ONLY docs/<portal>/**.mdx for strict 1-to-1 portal isolation."""
     docs: dict[str, LoadedDoc] = {}
@@ -287,7 +285,7 @@ def load_portal_docs(
             logger.warning("Skipping unreadable doc %s: %s", path, exc)
             continue
 
-        doc = parse_document(rel.as_posix(), raw, chunk_size, overlap, portal=portal)
+        doc = parse_document(rel.as_posix(), raw, chunk_size, portal=portal)
         if doc.chunks:
             docs[doc.name] = doc
 
