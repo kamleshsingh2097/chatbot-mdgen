@@ -1,0 +1,146 @@
+import { PORTALS } from '../portals';
+
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '');
+const DOCS_BASE = (import.meta.env.VITE_DOCS_BASE_URL || '').replace(/\/+$/, '');
+const PORTAL_KEY = import.meta.env.VITE_PORTAL_KEY || '';
+
+export const PORTAL_ID = PORTALS[import.meta.env.VITE_PORTAL_ID] ? import.meta.env.VITE_PORTAL_ID : 'public';
+export const PORTAL = PORTALS[PORTAL_ID];
+
+export class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const newSessionId = () =>
+  'sess_' +
+  (crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+    : Math.random().toString(36).slice(2, 12) + Date.now().toString(36));
+
+async function toApiError(res) {
+  let detail = '';
+  try {
+    detail = (await res.json()).detail;
+  } catch {
+    /* body was not JSON */
+  }
+  if (Array.isArray(detail)) detail = detail.map((d) => d.msg).join('; ');
+
+  if (res.status === 403) {
+    return new ApiError(403, 'The portal key was rejected. Check VITE_PORTAL_KEY in frontend/.env.');
+  }
+  if (res.status === 429) {
+    return new ApiError(429, 'Too many requests. Please wait a moment and try again.');
+  }
+  return new ApiError(res.status, detail ? String(detail) : `Request failed (${res.status})`);
+}
+
+function requireKey() {
+  if (!PORTAL_KEY) {
+    throw new ApiError(0, 'No portal key set. Add VITE_PORTAL_KEY to frontend/.env and restart the dev server.');
+  }
+}
+
+const headers = () => ({ 'Content-Type': 'application/json', 'X-Portal-Key': PORTAL_KEY });
+
+// Backend sources -> the {title, url} chips the widget shows (text only, de-duplicated)
+function mapSources(sources = []) {
+  const seen = new Set();
+  const out = [];
+  for (const s of sources) {
+    const id = s.url || `${s.document}#${s.section}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      title: s.section ? `${s.title || s.document}: ${s.section}` : s.title || s.document,
+      url: s.url && DOCS_BASE ? `${DOCS_BASE}${s.url}` : null,
+    });
+  }
+  return out;
+}
+
+function toMessage(a) {
+  return {
+    content: a.answer,
+    mode: a.mode,
+    sources: mapSources(a.sources),
+    usage: a.usage || {},
+    model: a.model,
+    attemptsUsed: a.attempts_used,
+  };
+}
+
+/**
+ * Ask the docs assistant. Streams progress via onStatus(message), then resolves with the answer.
+ * The backend keeps the conversation history for the session id, so only the question is sent.
+ */
+export async function askScout({ message, sessionId, signal, onStatus = () => {} }) {
+  requireKey();
+
+  const res = await fetch(`${API_BASE}/api/v1/chat/stream`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ question: message, portal_id: PORTAL_ID, session_id: sessionId }),
+    signal,
+  });
+  if (!res.ok) throw await toApiError(res);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result = null;
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let end;
+    while ((end = buffer.indexOf('\n\n')) !== -1) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const line = block.split('\n').find((l) => l.startsWith('data:'));
+      if (!line) continue;
+      const event = JSON.parse(line.slice(5).trim());
+
+      if (event.type === 'status') onStatus(event.message);
+      else if (event.type === 'error') throw new ApiError(502, event.message);
+      else if (event.type === 'answer') {
+        result = {
+          ...toMessage(event),
+          relatedQuestions: [], // the backend does not generate follow-up suggestions
+          question: event.question, // PII-masked version of what the user typed
+          piiRedacted: event.pii_redacted || [],
+        };
+      }
+    }
+  }
+
+  if (!result) throw new ApiError(502, 'The connection closed before an answer arrived.');
+  return result;
+}
+
+/** Messages of a saved session, or null when it does not exist yet. */
+export async function loadSession(sessionId, signal) {
+  if (!PORTAL_KEY) return null;
+  const res = await fetch(
+    `${API_BASE}/api/v1/sessions/${sessionId}?portal_id=${encodeURIComponent(PORTAL_ID)}`,
+    { headers: headers(), signal },
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) throw await toApiError(res);
+
+  const session = await res.json();
+  return session.turns.flatMap((t, i) => [
+    { id: `r${i}u`, role: 'user', content: t.question },
+    {
+      id: `r${i}a`,
+      role: 'assistant',
+      ...toMessage({ ...t, answer: t.answer, attempts_used: t.attempts_used }),
+      relatedQuestions: [],
+    },
+  ]);
+}

@@ -5,7 +5,7 @@ Abstract Base Classes (Phase 2 cloud-swap contracts).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Callable
 
 
 class BaseEmbedder(ABC):
@@ -51,5 +51,8 @@ class BaseLLMClient(ABC):
         history: list[dict[str, str]],
         question: str,
         static_root: Any = None,
+        on_status: Callable[[str], None] | None = None,
+        last_topic: str = "",
+        chat_summary: str = "",
     ) -> Any:
         """Generate a grounded answer with server-built citations and token usage."""

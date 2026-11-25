@@ -27,6 +27,9 @@ class Settings:
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     MAX_OUTPUT_TOKENS: int = int(os.getenv("MAX_OUTPUT_TOKENS", "4096"))
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+    # Backup model used automatically when the primary model errors or times out.
+    # Leave empty (or equal to GEMINI_MODEL) to disable fallback.
+    FALLBACK_MODEL: str = os.getenv("FALLBACK_MODEL", "gemini-3.5-flash").strip()
 
     # Phase 2 OpenAI-compatible settings (inactive when LLM_PROVIDER=gemini)
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "")
@@ -44,10 +47,13 @@ class Settings:
     REFUSAL_DISTANCE: float = float(os.getenv("REFUSAL_DISTANCE", "1.4"))
     BM25_MIN_SCORE: float = float(os.getenv("BM25_MIN_SCORE", "3.0"))
     CHUNK_WORDS: int = int(os.getenv("CHUNK_WORDS", "160"))
+    # Search retries (original query -> query + last topic -> keyword-only query)
+    MAX_SEARCH_ATTEMPTS: int = max(1, int(os.getenv("MAX_SEARCH_ATTEMPTS", "3")))
 
     # Paths
     DOCUSAURUS_DIR: Path = Path(os.getenv("DOCUSAURUS_DIR", str(BASE_DIR / "docusaurus"))).resolve()
     INDEXES_DIR: Path = Path(os.getenv("INDEXES_DIR", str(BASE_DIR / "data" / "indexes"))).resolve()
+    SESSIONS_DIR: Path = Path(os.getenv("SESSIONS_DIR", str(BASE_DIR / "data" / "sessions"))).resolve()
     LOGS_DIR: Path = Path(os.getenv("LOGS_DIR", str(BASE_DIR / "logs"))).resolve()
     AUTO_SYNC: bool = os.getenv("AUTO_SYNC", "true").strip().lower() in ("1", "true", "yes")
 

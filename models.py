@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field, field_validator
 from config import settings
 
 
+SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{6,64}$"
+
+
 class ChatTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(..., min_length=1, max_length=4000)
@@ -22,7 +25,15 @@ class ChatRequest(BaseModel):
     )
     history: list[ChatTurn] = Field(
         default_factory=list,
-        description="Previous conversation turns (last 4-6 turns)",
+        description=(
+            "Previous conversation turns (last 4-6 turns). Optional when session_id "
+            "is sent: the server then uses the saved history of that session."
+        ),
+    )
+    session_id: str | None = Field(
+        default=None,
+        pattern=SESSION_ID_PATTERN,
+        description="Optional chat session id. When set, the turn is saved to that session.",
     )
 
     @field_validator("question")
@@ -75,3 +86,41 @@ class ChatResponse(BaseModel):
     sources: list[RetrievedSource] = Field(default_factory=list)
     mode: Literal["rag", "direct", "refusal"]
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    session_id: str | None = None
+    attempts_used: int = 1
+    model: str = ""
+    pii_redacted: list[str] = Field(default_factory=list)
+
+
+class SessionListItem(BaseModel):
+    session_id: str
+    title: str
+    chat_summary: str = ""
+    total_tokens: int = 0
+    turn_count: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class TurnRecord(BaseModel):
+    turn_id: int
+    question: str
+    answer: str
+    mode: str
+    sources: list[dict] = Field(default_factory=list)
+    usage: TokenUsage = Field(default_factory=TokenUsage)
+    model: str = ""
+    attempts_used: int = 1
+    pii_redacted: list[str] = Field(default_factory=list)
+    timestamp: str = ""
+
+
+class SessionDetail(BaseModel):
+    session_id: str
+    portal_id: str
+    title: str
+    chat_summary: str = ""
+    total_tokens: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+    turns: list[TurnRecord] = Field(default_factory=list)

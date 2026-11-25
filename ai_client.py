@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from google import genai
-from google.genai import errors, types
+from google.genai import types
 
+from chat_utils import build_retry_queries
 from config import settings
 from interfaces import BaseLLMClient, BaseRetriever
 from logger_config import get_logger, log_token_usage
-from mdx_loader import resolve_image_urls
 from models import ChatResponse, RetrievedSource, TokenUsage
 
 logger = get_logger(__name__)
@@ -53,10 +53,11 @@ You are the dedicated documentation assistant for the **{portal_id.upper()}** po
 3. OUTPUT:
 - Reply with clean Markdown text only. Do not output JSON.
 - Do not write a manual list of sources; the server attaches clickable citations automatically.
+- Use text only. Never include images, screenshots, image links or Markdown image syntax in the answer; describe steps in words using the exact labels from the chunks.
 """.strip()
 
 
-def build_prompt(question: str, history: list[dict[str, str]]) -> str:
+def build_prompt(question: str, history: list[dict[str, str]], chat_summary: str = "") -> str:
     if not history:
         history_text = "No prior conversation history."
     else:
@@ -66,7 +67,12 @@ def build_prompt(question: str, history: list[dict[str, str]]) -> str:
         ]
         history_text = "\n".join(lines)
 
+    summary_block = ""
+    if chat_summary:
+        summary_block = f"Summary of earlier conversation:\n```\n{chat_summary}\n```\n\n"
+
     return (
+        f"{summary_block}"
         f"Conversation History:\n```\n{history_text}\n```\n\n"
         f"Current Question:\n```\n{question}\n```\n\nAnswer:"
     )
@@ -75,31 +81,67 @@ def build_prompt(question: str, history: list[dict[str, str]]) -> str:
 class SearchTracker:
     def __init__(self) -> None:
         self.searches = 0
+        self.attempts = 0  # highest attempt number used by any search call
         self.chunks: list[dict[str, Any]] = []
 
 
-def make_contextualize_tool():
+StatusCallback = Callable[[str], None]
+
+
+def _emit(on_status: StatusCallback | None, message: str) -> None:
+    if on_status is None:
+        return
+    try:
+        on_status(message)
+    except Exception:  # a broken status listener must never break answering
+        logger.exception("Status callback failed")
+
+
+def make_contextualize_tool(on_status: StatusCallback | None = None):
     def reformulate_question_from_history(standalone_question: str) -> str:
         """
         Rewrite an ambiguous follow-up question into a standalone search question
         using the conversation history.
         """
         logger.info("Reformulated question: %s", standalone_question)
+        _emit(on_status, "Understanding your follow-up question...")
         return standalone_question
 
     return reformulate_question_from_history
 
 
-def make_search_tool(retriever: BaseRetriever, tracker: SearchTracker):
+def make_search_tool(
+    retriever: BaseRetriever,
+    tracker: SearchTracker,
+    last_topic: str = "",
+    on_status: StatusCallback | None = None,
+):
     def search_knowledge_base(standalone_query: str):
         """
         Search this portal's documentation using hybrid FAISS + BM25 retrieval.
         Pass a complete, standalone query.
         """
         tracker.searches += 1
-        retrieved = retriever.search(standalone_query, k=settings.TOP_K)
-        relevant = retriever.filter_relevant(retrieved)
-        logger.info("Retrieved %d chunks, %d passed relevance gate", len(retrieved), len(relevant))
+        queries = build_retry_queries(standalone_query, last_topic, settings.MAX_SEARCH_ATTEMPTS)
+        relevant: list[dict[str, Any]] = []
+
+        for attempt, query in enumerate(queries, start=1):
+            tracker.attempts = max(tracker.attempts, attempt)
+            if attempt == 1:
+                _emit(on_status, "Searching documentation...")
+            else:
+                _emit(
+                    on_status,
+                    f"No strong match yet. Retrying with a reworded search (attempt {attempt} of {len(queries)})...",
+                )
+            retrieved = retriever.search(query, k=settings.TOP_K)
+            relevant = retriever.filter_relevant(retrieved)
+            logger.info(
+                "Attempt %d/%d query=%r: retrieved %d chunks, %d passed relevance gate",
+                attempt, len(queries), query, len(retrieved), len(relevant),
+            )
+            if relevant:
+                break
 
         if not relevant:
             return {"answer": REFUSAL_ANSWER, "sources": []}
@@ -137,7 +179,6 @@ def build_sources(chunks: list[dict[str, Any]], static_root: Path | None) -> lis
             bm25_score=chunk.get("bm25_score", 0.0),
             rrf_score=chunk.get("rrf_score", 0.0),
             retrieved_by=chunk.get("retrieved_by", []),
-            images=resolve_image_urls(chunk.get("images", []), static_root),
         )
         for chunk in chunks
     ]
@@ -150,6 +191,9 @@ class GeminiLLMClient(BaseLLMClient):
         if not settings.GEMINI_API_KEY:
             raise RuntimeError("GEMINI_API_KEY is not set in .env.")
         self.model = settings.GEMINI_MODEL
+        self.models = [self.model]
+        if settings.FALLBACK_MODEL and settings.FALLBACK_MODEL != self.model:
+            self.models.append(settings.FALLBACK_MODEL)
         self.max_output_tokens = settings.MAX_OUTPUT_TOKENS
         self.client = genai.Client(
             api_key=settings.GEMINI_API_KEY,
@@ -193,13 +237,13 @@ class GeminiLLMClient(BaseLLMClient):
             ]
         )
 
-    async def _chat_with_tools(self, contents, config, tools):
+    async def _chat_with_tools(self, model, contents, config, tools, on_status=None):
         usage = TokenUsage()
         response = None
 
         for round_num in range(MAX_TOOL_ROUNDS + 1):
             response = await self.client.aio.models.generate_content(
-                model=self.model,
+                model=model,
                 contents=contents,
                 config=config,
             )
@@ -232,6 +276,7 @@ class GeminiLLMClient(BaseLLMClient):
                     )
                 )
             contents.append(types.Content(role="user", parts=result_parts))
+            _emit(on_status, "Writing the answer...")
 
         return response, usage
 
@@ -242,26 +287,41 @@ class GeminiLLMClient(BaseLLMClient):
         history: list[dict[str, str]],
         question: str,
         static_root: Path | None = None,
+        on_status: StatusCallback | None = None,
+        last_topic: str = "",
+        chat_summary: str = "",
     ) -> ChatResponse:
-        reformulate_tool = make_contextualize_tool()
-        tracker = SearchTracker()
-        search_tool = make_search_tool(retriever, tracker)
-        tools = {fn.__name__: fn for fn in (reformulate_tool, search_tool)}
+        prompt = build_prompt(question, history, chat_summary)
+        response = usage = tracker = None
+        used_model = ""
 
-        config = types.GenerateContentConfig(
-            system_instruction=build_portal_instructions(portal_id),
-            tools=[self._build_tool_declaration(reformulate_tool, search_tool)],
-            max_output_tokens=self.max_output_tokens,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
+        for index, model in enumerate(self.models):
+            if index > 0:
+                _emit(on_status, "Primary model unavailable. Switching to the backup model...")
 
-        prompt = build_prompt(question, history)
-        contents = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
+            # Fresh tools / tracker / conversation for every model attempt
+            reformulate_tool = make_contextualize_tool(on_status)
+            tracker = SearchTracker()
+            search_tool = make_search_tool(retriever, tracker, last_topic, on_status)
+            tools = {fn.__name__: fn for fn in (reformulate_tool, search_tool)}
 
-        try:
-            response, usage = await self._chat_with_tools(contents, config, tools)
-        except errors.APIError as exc:
-            logger.error("Gemini API error (code=%s): %s", getattr(exc, "code", None), exc)
+            config = types.GenerateContentConfig(
+                system_instruction=build_portal_instructions(portal_id),
+                tools=[self._build_tool_declaration(reformulate_tool, search_tool)],
+                max_output_tokens=self.max_output_tokens,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            )
+            contents = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
+
+            try:
+                response, usage = await self._chat_with_tools(model, contents, config, tools, on_status)
+                used_model = model
+                break
+            except Exception as exc:  # API errors, timeouts, network failures
+                logger.error("Model %s failed (%s): %s", model, type(exc).__name__, exc)
+                response = None
+
+        if response is None:
             return ChatResponse(
                 question=question,
                 answer=UPSTREAM_ERROR_ANSWER,
@@ -271,7 +331,7 @@ class GeminiLLMClient(BaseLLMClient):
                 usage=TokenUsage(),
             )
 
-        text = "" if (response and response.function_calls) else (getattr(response, "text", "") or "").strip()
+        text = "" if response.function_calls else (getattr(response, "text", "") or "").strip()
 
         if not text:
             mode, answer, sources = "refusal", EMPTY_ANSWER, []
@@ -288,7 +348,7 @@ class GeminiLLMClient(BaseLLMClient):
             logger=logger,
             portal_id=portal_id,
             provider="gemini",
-            model=self.model,
+            model=used_model,
             mode=mode,
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,
@@ -302,6 +362,8 @@ class GeminiLLMClient(BaseLLMClient):
             sources=sources,
             mode=mode,
             usage=usage,
+            attempts_used=max(1, tracker.attempts),
+            model=used_model,
         )
 
 
@@ -313,7 +375,10 @@ class OpenAICompatLLMClient(BaseLLMClient):
             "OpenAICompatLLMClient is reserved for Phase 2. Set LLM_PROVIDER=gemini in .env for Phase 1."
         )
 
-    async def generate_answer(self, retriever, portal_id, history, question, static_root=None):
+    async def generate_answer(
+        self, retriever, portal_id, history, question, static_root=None,
+        on_status=None, last_topic="", chat_summary="",
+    ):
         raise NotImplementedError
 
 

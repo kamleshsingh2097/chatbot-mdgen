@@ -1,0 +1,969 @@
+
+/* =========================================
+   SCOUT CHATBOT - MAIN LAUNCHER
+   Floating button at bottom-right corner
+========================================= */
+
+.scout-launcher-wrap {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 9999;
+
+  width: min(160px, calc(100vw - 32px));
+  height: 56px;
+  display: flex;
+  align-items: stretch;
+
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #171b2e;
+}
+
+/* Chatbot floating launcher button */
+
+.scout-launcher {
+  width: 100%;
+  height: 100%;
+  padding: 0 16px 0 8px;
+
+  border: 0;
+  border-radius: 32px;
+  background: #3164e9;
+  color: #fff;
+
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  font-size: 16px;
+  font-weight: 650;
+
+  box-shadow: 0 10px 24px #15264a40;
+  cursor: pointer;
+}
+
+/* =========================================
+   AVATAR & PROFILE
+========================================= */
+
+/* Main chatbot avatar */
+
+.scout-avatar {
+  width: 30px;
+  height: 30px;
+  flex: none;
+
+  border-radius: 50%;
+  border: 2px solid #fff;
+  object-fit: cover;
+  display: block;
+}
+
+/* Smaller avatar */
+
+.scout-avatar-small {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+
+/* Tiny avatar used in assistant messages */
+
+.scout-avatar-tiny {
+  width: 18px;
+  height: 18px;
+
+  border: 0;
+  font-size: 9px;
+}
+
+/* =========================================
+   CHATBOT MAIN PANEL
+   Default and expanded window
+========================================= */
+
+.scout-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 10000;
+
+  width: min(280px, calc(100vw - 32px));
+  height: min(444px, calc(100dvh - 32px));
+
+  background: #fff;
+  border: 1px solid #dce4f1;
+  border-radius: 14px;
+
+  box-shadow: 0 18px 55px #101d3b45;
+
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #171b2e;
+}
+
+/* Expanded chatbot window */
+
+.scout-panel-expanded {
+  right: 7.5vw;
+  bottom: 5vh;
+
+  width: 85vw;
+  height: 90vh;
+}
+
+.scout-panel-expanded .scout-header {
+  height: 60px;
+  min-height: 60px;
+  padding: 0 16px;
+}
+
+.scout-panel-expanded .scout-brand strong {
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.scout-panel-expanded .scout-brand small,
+.scout-panel-expanded .scout-assistant-label {
+  font-size: 12px;
+}
+
+.scout-panel-expanded .scout-avatar {
+  width: 36px;
+  height: 36px;
+}
+
+.scout-panel-expanded .scout-avatar-tiny {
+  width: 22px;
+  height: 22px;
+}
+
+.scout-panel-expanded .scout-header-actions {
+  gap: 8px;
+}
+
+.scout-panel-expanded .scout-header-actions button {
+  width: 32px;
+  height: 32px;
+}
+
+.scout-panel-expanded .scout-header-actions svg {
+  width: 18px;
+  height: 18px;
+}
+
+.scout-panel-expanded .scout-conversation {
+  padding: 18px;
+}
+
+.scout-panel-expanded .scout-intro,
+.scout-panel-expanded .scout-suggestions button,
+.scout-panel-expanded .scout-related button,
+.scout-panel-expanded .scout-user-bubble,
+.scout-panel-expanded .scout-assistant-message,
+.scout-panel-expanded .scout-loading,
+.scout-panel-expanded .scout-input-wrap textarea {
+  font-size: 12px;
+}
+
+.scout-panel-expanded .scout-eyebrow,
+.scout-panel-expanded .scout-source-list a,
+.scout-panel-expanded .scout-footer > p {
+  font-size: 10px;
+}
+
+.scout-panel-expanded .scout-code-top,
+.scout-panel-expanded .scout-code-top button,
+.scout-panel-expanded .scout-full-page {
+  font-size: 11px;
+}
+
+.scout-panel-expanded .scout-code-block pre {
+  font-size: 10px;
+}
+
+.scout-panel-expanded .scout-suggestions button,
+.scout-panel-expanded .scout-related button {
+  min-height: 40px;
+  padding: 9px 12px;
+}
+
+.scout-panel-expanded .scout-footer {
+  padding: 12px 16px;
+}
+
+.scout-panel-expanded .scout-input-wrap {
+  min-height: 40px;
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+
+.scout-panel-expanded .scout-input-wrap button {
+  width: 30px;
+  height: 30px;
+}
+
+.scout-panel-expanded .scout-spinner {
+  width: 16px;
+  height: 16px;
+}
+
+/* =========================================
+   CHATBOT HEADER
+========================================= */
+
+.scout-header {
+  height: 48px;
+  min-height: 48px;
+  padding: 0 10px;
+
+  background: #3164e9;
+  color: #fff;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Brand name and subtitle */
+
+.scout-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scout-brand strong {
+  display: block;
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.scout-brand small {
+  display: block;
+  margin-top: 1px;
+
+  font-size: 9px;
+  opacity: 0.9;
+}
+
+/* Header action buttons container */
+
+.scout-header-actions {
+  display: flex;
+  gap: 5px;
+}
+
+/* History, expand and close buttons */
+
+.scout-header-actions button {
+  width: 24px;
+  height: 24px;
+
+  border: 0;
+  border-radius: 6px;
+  background: #ffffff25;
+  color: #fff;
+
+  display: grid;
+  place-items: center;
+
+  cursor: pointer;
+}
+
+.scout-header-actions svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Header button hover effect */
+
+.scout-header-actions button:hover {
+  background: #ffffff40;
+}
+
+/* =========================================
+   CHAT CONVERSATION AREA
+========================================= */
+
+.scout-conversation {
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+
+  overflow: auto;
+  background: #fff;
+
+  scroll-behavior: smooth;
+}
+
+/* Empty chat / initial welcome screen */
+
+.scout-empty-state {
+  padding-top: 0;
+}
+
+/* Introductory welcome message */
+
+.scout-intro {
+  margin-bottom: 12px;
+  padding: 10px 11px;
+
+  background: #eef4ff;
+  border-radius: 11px;
+  color: #20263b;
+
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+/* Small section headings */
+
+.scout-eyebrow {
+  margin: 0 0 6px;
+
+  color: #68738a;
+
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+/* =========================================
+   SUGGESTED QUESTIONS
+========================================= */
+
+.scout-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* Suggested and related question buttons */
+
+.scout-suggestions button,
+.scout-related button {
+  width: 100%;
+  min-height: 30px;
+  padding: 7px 10px;
+
+  border: 1px solid #dbe3ef;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #22283b;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  text-align: left;
+  font-size: 10px;
+  line-height: 1.35;
+
+  cursor: pointer;
+}
+
+/* Hover effect for question buttons */
+
+.scout-suggestions button:hover,
+.scout-related button:hover {
+  border-color: #9cb8ff;
+  background: #f2f6ff;
+}
+
+/* =========================================
+   CHAT MESSAGES
+========================================= */
+
+/* Complete message list */
+
+.scout-message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* User message alignment */
+
+.scout-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* User message bubble */
+
+.scout-user-bubble {
+  max-width: 78%;
+  padding: 9px 11px;
+
+  background: #3164e9;
+  color: #fff;
+
+  border-radius: 16px 5px 16px 16px;
+
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* Assistant message container */
+
+.scout-assistant-message {
+  color: #20253a;
+
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+/* Assistant name and avatar */
+
+.scout-assistant-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+
+  margin: 2px 0 7px;
+
+  font-size: 10px;
+}
+
+/* Assistant answer content */
+
+.scout-answer-text p {
+  margin: 0 0 7px;
+}
+
+.scout-answer-text strong {
+  color: #2860ed;
+  font-weight: 700;
+}
+
+/* Extra spacing between answer sections */
+
+.scout-line-space {
+  height: 5px;
+}
+
+/* =========================================
+   CODE BLOCK
+   API examples and code snippets
+========================================= */
+
+.scout-code-block {
+  margin: 10px 0 12px;
+
+  border-radius: 9px;
+  overflow: hidden;
+
+  background: #10182b;
+  color: #e4e9f3;
+}
+
+/* Code block header */
+
+.scout-code-top {
+  height: 28px;
+  padding: 0 9px;
+
+  background: #202b40;
+  color: #aab6ca;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  font-size: 9px;
+}
+
+/* Copy code button */
+
+.scout-code-top button {
+  border: 0;
+  background: none;
+  color: #e1e8f4;
+
+  display: flex;
+  align-items: center;
+  gap: 4px;
+
+  font-size: 9px;
+  cursor: pointer;
+}
+
+/* Code content */
+
+.scout-code-block pre {
+  margin: 0;
+  padding: 10px;
+
+  overflow: auto;
+  white-space: pre-wrap;
+
+  font: 9px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* =========================================
+   SOURCES & REFERENCES
+========================================= */
+
+.scout-sources {
+  margin: 8px 0;
+}
+
+/* Source links container */
+
+.scout-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Individual source link */
+
+.scout-source-list a {
+  padding: 4px 7px;
+
+  border: 1px solid #dbe3ef;
+  border-radius: 16px;
+
+  color: #26334b;
+  text-decoration: none;
+
+  display: flex;
+  align-items: center;
+  gap: 5px;
+
+  font-size: 9px;
+}
+
+/* Source number indicator */
+
+.scout-source-list a span {
+  width: 14px;
+  height: 14px;
+
+  border-radius: 50%;
+  background: #edf3ff;
+  color: #3164e9;
+
+  display: grid;
+  place-items: center;
+
+  font-size: 8px;
+  font-weight: 700;
+}
+
+/* =========================================
+   ANSWER ACTIONS & FEEDBACK
+========================================= */
+
+.scout-answer-actions {
+  margin: 10px 0 7px;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Like and dislike buttons */
+
+.scout-feedback {
+  display: flex;
+  gap: 9px;
+}
+
+.scout-feedback button {
+  padding: 1px;
+
+  border: 0;
+  background: none;
+  color: #687b99;
+
+  cursor: pointer;
+}
+
+.scout-feedback svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Selected feedback button */
+
+.scout-feedback button.selected {
+  color: #3164e9;
+}
+
+/* Open full documentation page link */
+
+.scout-full-page {
+  color: #2860ed;
+  text-decoration: none;
+
+  display: flex;
+  align-items: center;
+  gap: 3px;
+
+  font-size: 10px;
+  font-weight: 650;
+}
+
+/* =========================================
+   RELATED QUESTIONS
+========================================= */
+
+.scout-related {
+  margin-top: 9px;
+}
+
+/* Related question button */
+
+.scout-related button {
+  min-height: 30px;
+  margin-top: 5px;
+  padding: 7px 9px;
+
+  font-size: 10px;
+}
+
+/* =========================================
+   LOADING STATE
+   AI response loading animation
+========================================= */
+
+.scout-loading {
+  display: flex;
+  gap: 7px;
+
+  color: #20253a;
+  font-size: 10px;
+}
+
+/* Loading status text */
+
+.scout-loading-status {
+  margin: 8px 0;
+
+  color: #64748b;
+
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Circular loading spinner */
+
+.scout-spinner {
+  width: 13px;
+  height: 13px;
+
+  border: 2px solid #d7e2f4;
+  border-top-color: #3164e9;
+  border-radius: 50%;
+
+  animation: scout-spin 0.8s linear infinite;
+}
+
+/* Spinner rotation animation */
+
+@keyframes scout-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Loading skeleton lines */
+
+.scout-skeleton {
+  height: 9px;
+  margin: 7px 0;
+
+  border-radius: 10px;
+  background: #e4eaf3;
+}
+
+.scout-skeleton-long {
+  width: min(100%, 240px);
+}
+
+.scout-skeleton-medium {
+  width: 78%;
+}
+
+.scout-skeleton-short {
+  width: 48%;
+}
+
+/* =========================================
+   CHAT FOOTER & INPUT
+========================================= */
+
+.scout-footer {
+  padding: 7px 10px 8px;
+
+  border-top: 1px solid #e0e7f1;
+  background: #fff;
+}
+
+/* Message input container */
+
+.scout-input-wrap {
+  min-height: 32px;
+  padding: 3px 4px 3px 9px;
+
+  border: 1px solid #7da2ff;
+  border-radius: 10px;
+  background: #f1f6ff;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Input focus effect */
+
+.scout-input-wrap:focus-within {
+  box-shadow: 0 0 0 3px #3164e91a;
+}
+
+/* Textarea input field */
+
+.scout-input-wrap textarea {
+  min-width: 0;
+  max-height: 80px;
+  padding: 3px 0;
+  align-self: center;
+
+  border: 0;
+  outline: 0;
+  resize: none;
+
+  background: transparent;
+  color: #20253a;
+
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+/* Input placeholder */
+
+.scout-input-wrap textarea::placeholder {
+  color: #8996ad;
+}
+
+/* Send message button */
+
+.scout-input-wrap button {
+  width: 24px;
+  height: 24px;
+  justify-self: end;
+  align-self: center;
+
+  border: 0;
+  border-radius: 7px;
+  background: #3164e9;
+  color: #fff;
+  margin: 0;
+  padding: 0;
+
+  display: grid;
+  place-items: center;
+  line-height: 0;
+
+  cursor: pointer;
+}
+
+.scout-input-wrap button svg {
+  display: block;
+}
+
+/* Disabled send button */
+
+.scout-input-wrap button:disabled {
+  background: #91adf3;
+  cursor: not-allowed;
+}
+
+/* Footer disclaimer */
+
+.scout-footer > p {
+  margin: 6px 0 0;
+
+  color: #69758a;
+  text-align: center;
+
+  font-size: 8px;
+}
+
+/* =========================================
+   ACCESSIBILITY
+   Keyboard focus indicators
+========================================= */
+
+.scout-panel a:focus-visible,
+.scout-panel button:focus-visible,
+.scout-launcher:focus-visible {
+  outline: 2px solid #91adf3;
+  outline-offset: 2px;
+}
+
+/* =========================================
+   RESPONSIVE DESIGN
+   Mobile screens (up to 600px)
+========================================= */
+
+@media (max-width: 600px) {
+
+  /* Floating launcher position */
+
+  .scout-launcher-wrap {
+    right: 16px;
+    bottom: 16px;
+  }
+
+  /* Mobile chatbot panel */
+
+  .scout-panel {
+    right: 8px;
+    bottom: 8px;
+
+    width: calc(100vw - 16px);
+    height: min(720px, calc(100dvh - 16px));
+
+    border-radius: 16px;
+  }
+
+  /* Expanded panel on mobile */
+
+  .scout-panel-expanded {
+    right: 8px;
+    bottom: 8px;
+
+    width: calc(100vw - 16px);
+    height: calc(100dvh - 16px);
+  }
+
+  /* Mobile header */
+
+  .scout-header {
+    height: 54px;
+    min-height: 54px;
+    padding: 0 12px;
+  }
+
+  /* Mobile conversation area */
+
+  .scout-conversation {
+    padding: 12px;
+  }
+
+  /* Mobile footer */
+
+  .scout-footer {
+    padding: 9px 12px 10px;
+  }
+
+  .scout-intro {
+    font-size: 12px;
+  }
+
+  .scout-suggestions button,
+  .scout-related button,
+  .scout-assistant-message {
+    font-size: 12px;
+  }
+
+  .scout-user-bubble,
+  .scout-input-wrap textarea {
+    font-size: 13px;
+  }
+
+  .scout-footer > p {
+    font-size: 9px;
+  }
+}
+
+/* =========================================
+   MARKDOWN CONTENT IN ANSWERS, REDACTION BADGE, TOKEN LINE
+========================================= */
+
+.scout-answer-text ul,
+.scout-answer-text ol {
+  margin: 0 0 7px;
+  padding-left: 18px;
+}
+
+.scout-answer-text li {
+  margin: 0 0 3px;
+}
+
+.scout-answer-text h1,
+.scout-answer-text h2,
+.scout-answer-text h3,
+.scout-answer-text h4 {
+  margin: 8px 0 4px;
+  font-size: inherit;
+  font-weight: 700;
+}
+
+.scout-answer-text a {
+  color: #2860ed;
+}
+
+.scout-answer-text :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #edf3ff;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.scout-answer-text pre {
+  margin: 0 0 7px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #f6f8fc;
+  font-size: 0.92em;
+}
+
+.scout-table-scroll {
+  margin: 0 0 7px;
+  overflow-x: auto;
+}
+
+.scout-answer-text table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.95em;
+}
+
+.scout-answer-text th,
+.scout-answer-text td {
+  padding: 4px 7px;
+  border-bottom: 1px solid #dbe3ef;
+  text-align: left;
+  vertical-align: top;
+}
+
+.scout-pii {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #fbf1d9;
+  color: #8a5d00;
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+.scout-meta {
+  margin: 6px 0 0;
+  color: #6b7790;
+  font-size: 10px;
+}
