@@ -54,5 +54,22 @@ class BaseLLMClient(ABC):
         on_status: Callable[[str], None] | None = None,
         last_topic: str = "",
         chat_summary: str = "",
+        state_text: str = "",
     ) -> Any:
         """Generate a grounded answer with server-built citations and token usage."""
+
+    def generate_json_sync(
+        self, prompt: str, system_instruction: str, portal_id: str = ""
+    ) -> tuple[str, str]:
+        """One-shot JSON generation used for starter questions. Returns (text, model_used)."""
+        raise NotImplementedError("This LLM provider does not support starter-question generation.")
+
+    async def count_tokens(self, text: str) -> int:
+        """Token count of `text` using the provider's own counting API."""
+        raise NotImplementedError("This LLM provider has no token counting API wired in.")
+
+    async def summarize(
+        self, existing_summary: str, messages_text: str, max_words: int, portal_id: str = ""
+    ) -> str:
+        """Merge messages into a rolling conversation summary (empty messages_text = just compress)."""
+        raise NotImplementedError("This LLM provider does not support conversation summaries.")

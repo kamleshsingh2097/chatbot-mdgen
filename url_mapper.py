@@ -28,6 +28,7 @@ def build_docusaurus_url(
     relative_path: str,
     section: str = "",
     frontmatter: dict | None = None,
+    folder: str | None = None,
 ) -> str:
     """
     Example:
@@ -35,7 +36,8 @@ def build_docusaurus_url(
       -> "/client/user-guide/home#page-features"
     """
     frontmatter = frontmatter or {}
-    base_url = settings.PORTAL_BASE_URLS.get(portal, f"/{portal}").rstrip("/")
+    # Explicit BASE_URL_<PORTAL> wins; otherwise the portal's docs folder name is the URL prefix
+    base_url = (settings.PORTAL_BASE_URLS.get(portal) or f"/{folder or portal}").rstrip("/")
 
     # Respect explicit Docusaurus frontmatter `slug` if present
     custom_slug = str(frontmatter.get("slug", "")).strip()
@@ -45,8 +47,9 @@ def build_docusaurus_url(
     else:
         path_obj = Path(relative_path)
         parts = list(path_obj.parts)
-        # Strip leading portal folder (e.g., "client/user-guide/home.mdx" -> "user-guide/home")
-        if parts and parts[0].lower() == portal.lower():
+        # Strip the leading portal folder (e.g., "client-documentation/user-guide/home.mdx" -> "user-guide/home")
+        top_level = {portal.lower(), (folder or "").lower()} - {""}
+        if parts and parts[0].lower() in top_level:
             parts = parts[1:]
 
         if parts:

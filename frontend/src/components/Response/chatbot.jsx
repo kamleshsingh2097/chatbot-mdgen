@@ -8,6 +8,8 @@ export default function Chatbot({
   onFeedback,
   onCopy,
   onSendMessage,
+  isReadOnly,
+  showRelatedQuestions = false,
 }) {
   return (
     <article className="scout-assistant-message">
@@ -105,7 +107,9 @@ export default function Chatbot({
         )}
       </div>
 
-      {message.relatedQuestions?.length > 0 && (
+      {!isReadOnly &&
+        showRelatedQuestions &&
+        message.relatedQuestions?.length > 0 && (
         <div className="scout-related">
           <div className="scout-eyebrow">RELATED QUESTIONS</div>
           {message.relatedQuestions.map((question, index) => (

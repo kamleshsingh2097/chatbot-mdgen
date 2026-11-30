@@ -57,7 +57,20 @@ You are the dedicated documentation assistant for the **{portal_id.upper()}** po
 """.strip()
 
 
-def build_prompt(question: str, history: list[dict[str, str]], chat_summary: str = "") -> str:
+SUMMARY_INSTRUCTION = (
+    "You maintain a running summary of a conversation. Given the existing summary and the new messages "
+    "below, produce an updated summary of at most {max_words} words. Keep: user goals, decisions made, "
+    "preferences, unresolved questions, and key facts. Preserve exact values (names, IDs, dates, amounts, "
+    "codes) word for word. Drop greetings and small talk. Output only the summary."
+)
+
+
+def build_prompt(
+    question: str,
+    history: list[dict[str, str]],
+    chat_summary: str = "",
+    state_text: str = "",
+) -> str:
     if not history:
         history_text = "No prior conversation history."
     else:
@@ -67,12 +80,18 @@ def build_prompt(question: str, history: list[dict[str, str]], chat_summary: str
         ]
         history_text = "\n".join(lines)
 
+    # Order matters: the stable parts (summary, exact values) come first so provider-side prefix
+    # caching can reuse them; the fast-changing parts (recent history, new question) come last.
     summary_block = ""
     if chat_summary:
         summary_block = f"Summary of earlier conversation:\n```\n{chat_summary}\n```\n\n"
+    state_block = ""
+    if state_text:
+        state_block = f"Exact values the user has given (use them verbatim):\n```\n{state_text}\n```\n\n"
 
     return (
         f"{summary_block}"
+        f"{state_block}"
         f"Conversation History:\n```\n{history_text}\n```\n\n"
         f"Current Question:\n```\n{question}\n```\n\nAnswer:"
     )
@@ -203,6 +222,87 @@ class GeminiLLMClient(BaseLLMClient):
             ),
         )
 
+    async def count_tokens(self, text: str) -> int:
+        """Exact token count from Gemini's own counting endpoint."""
+        result = await self.client.aio.models.count_tokens(model=self.model, contents=text)
+        return int(getattr(result, "total_tokens", 0) or 0)
+
+    async def summarize(
+        self, existing_summary: str, messages_text: str, max_words: int, portal_id: str = ""
+    ) -> str:
+        """Merge old messages into the rolling summary (also used with no messages to re-compress it)."""
+        prompt = (
+            f"Existing summary:\n{existing_summary or '(none)'}\n\n"
+            f"New messages:\n{messages_text or '(none: only shorten the existing summary)'}"
+        )
+        config = types.GenerateContentConfig(
+            system_instruction=SUMMARY_INSTRUCTION.format(max_words=max_words),
+            max_output_tokens=max(self.max_output_tokens, 1024),
+        )
+        last_error: Exception | None = None
+        for model in self.models:
+            try:
+                response = await self.client.aio.models.generate_content(
+                    model=model, contents=prompt, config=config
+                )
+            except Exception as exc:
+                logger.error("Summary model %s failed (%s): %s", model, type(exc).__name__, exc)
+                last_error = exc
+                continue
+
+            meta = getattr(response, "usage_metadata", None)
+            log_token_usage(
+                logger=logger,
+                portal_id=portal_id,
+                provider="gemini",
+                model=model,
+                mode="summary",
+                prompt_tokens=(getattr(meta, "prompt_token_count", 0) or 0) if meta else 0,
+                completion_tokens=(getattr(meta, "candidates_token_count", 0) or 0) if meta else 0,
+                total_tokens=(getattr(meta, "total_token_count", 0) or 0) if meta else 0,
+            )
+            text = (getattr(response, "text", "") or "").strip()
+            if text:
+                return text
+        raise RuntimeError("All models failed while summarizing") from last_error
+
+    def generate_json_sync(
+        self, prompt: str, system_instruction: str, portal_id: str = ""
+    ) -> tuple[str, str]:
+        """Blocking one-shot call (used during sync) that asks for a JSON reply. Returns (text, model_used)."""
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            max_output_tokens=max(self.max_output_tokens, 1024),
+        )
+        last_error: Exception | None = None
+        for model in self.models:
+            try:
+                response = self.client.models.generate_content(model=model, contents=prompt, config=config)
+            except Exception as exc:
+                logger.error("Suggestion model %s failed (%s): %s", model, type(exc).__name__, exc)
+                last_error = exc
+                continue
+
+            meta = getattr(response, "usage_metadata", None)
+            usage = TokenUsage(
+                prompt_tokens=(getattr(meta, "prompt_token_count", 0) or 0) if meta else 0,
+                completion_tokens=(getattr(meta, "candidates_token_count", 0) or 0) if meta else 0,
+                total_tokens=(getattr(meta, "total_token_count", 0) or 0) if meta else 0,
+            )
+            log_token_usage(
+                logger=logger,
+                portal_id=portal_id,
+                provider="gemini",
+                model=model,
+                mode="suggestions",
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                total_tokens=usage.total_tokens,
+            )
+            return (getattr(response, "text", "") or "").strip(), model
+        raise RuntimeError("All models failed while generating suggestions") from last_error
+
     def _build_tool_declaration(self, reformulate_tool, search_tool) -> types.Tool:
         return types.Tool(
             function_declarations=[
@@ -290,8 +390,9 @@ class GeminiLLMClient(BaseLLMClient):
         on_status: StatusCallback | None = None,
         last_topic: str = "",
         chat_summary: str = "",
+        state_text: str = "",
     ) -> ChatResponse:
-        prompt = build_prompt(question, history, chat_summary)
+        prompt = build_prompt(question, history, chat_summary, state_text)
         response = usage = tracker = None
         used_model = ""
 
@@ -377,7 +478,7 @@ class OpenAICompatLLMClient(BaseLLMClient):
 
     async def generate_answer(
         self, retriever, portal_id, history, question, static_root=None,
-        on_status=None, last_topic="", chat_summary="",
+        on_status=None, last_topic="", chat_summary="", state_text="",
     ):
         raise NotImplementedError
 

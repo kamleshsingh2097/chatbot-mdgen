@@ -14,12 +14,6 @@ export class ApiError extends Error {
   }
 }
 
-export const newSessionId = () =>
-  'sess_' +
-  (crypto.randomUUID
-    ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
-    : Math.random().toString(36).slice(2, 12) + Date.now().toString(36));
-
 async function toApiError(res) {
   let detail = '';
   try {
@@ -75,7 +69,8 @@ function toMessage(a) {
 
 /**
  * Ask the docs assistant. Streams progress via onStatus(message), then resolves with the answer.
- * The backend keeps the conversation history for the session id, so only the question is sent.
+ * The backend keeps the conversation context for the session id, so only the question is sent.
+ * The widget uses each conversation's id as the backend session id.
  */
 export async function askScout({ message, sessionId, signal, onStatus = () => {} }) {
   requireKey();
@@ -123,24 +118,25 @@ export async function askScout({ message, sessionId, signal, onStatus = () => {}
   return result;
 }
 
-/** Messages of a saved session, or null when it does not exist yet. */
-export async function loadSession(sessionId, signal) {
+/**
+ * Description + starter questions the backend generated from this portal's docs.
+ * Returns null when none exist yet (or the request fails), so the caller keeps its built-in fallback.
+ */
+export async function loadSuggestions() {
   if (!PORTAL_KEY) return null;
-  const res = await fetch(
-    `${API_BASE}/api/v1/sessions/${sessionId}?portal_id=${encodeURIComponent(PORTAL_ID)}`,
-    { headers: headers(), signal },
-  );
-  if (res.status === 404) return null;
-  if (!res.ok) throw await toApiError(res);
-
-  const session = await res.json();
-  return session.turns.flatMap((t, i) => [
-    { id: `r${i}u`, role: 'user', content: t.question },
-    {
-      id: `r${i}a`,
-      role: 'assistant',
-      ...toMessage({ ...t, answer: t.answer, attempts_used: t.attempts_used }),
-      relatedQuestions: [],
-    },
-  ]);
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/v1/suggestions?portal_id=${encodeURIComponent(PORTAL_ID)}`,
+      { headers: headers() },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const questions = Array.isArray(data.questions)
+      ? data.questions.filter((q) => typeof q === 'string' && q.trim())
+      : [];
+    if (questions.length === 0) return null;
+    return { description: String(data.description || '').trim(), questions };
+  } catch {
+    return null;
+  }
 }

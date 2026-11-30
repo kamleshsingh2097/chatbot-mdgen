@@ -15,10 +15,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ai_client import create_llm_client
-from chat_utils import build_rolling_chat_summary, normalize_query, small_talk_reply
+from ai_client import build_portal_instructions, create_llm_client
+from chat_utils import normalize_query, small_talk_reply
+from context_manager import (
+    ConversationSummarizer,
+    MessageTooLong,
+    TokenCounter,
+    build_context,
+    check_input_size,
+    ensure_messages,
+    estimate_tokens,
+    messages_from_history,
+    update_state,
+    validate_budget,
+)
 from config import ALLOWED_PORTALS, settings
-from logger_config import get_logger, log_chat_interaction
+from logger_config import get_logger, log_chat_interaction, log_context_budget
 from models import (
     SESSION_ID_PATTERN,
     ChatRequest,
@@ -32,22 +44,28 @@ from rate_limiter import enforce_rate_limit
 from security import verify_portal_access, verify_sync_key
 from session_store import SessionStore
 from store import PortalRegistry
+from suggestions import SuggestionService
 
 logger = get_logger(__name__)
 
 registry = PortalRegistry()
 llm_client = create_llm_client()
 session_store = SessionStore()
+suggestion_service = SuggestionService(registry, llm_client)
+token_counter = TokenCounter(llm_client)
+summarizer = ConversationSummarizer(session_store, llm_client, token_counter)
 
 _SESSION_ID_RE = re.compile(SESSION_ID_PATTERN)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_budget()
     if settings.AUTO_SYNC:
         try:
             summary = registry.sync_all()
             logger.info("Startup multi-portal sync complete: %s", summary)
+            logger.info("Starter questions: %s", suggestion_service.refresh(summary.keys()))
         except Exception:
             logger.exception("Startup sync failed")
     yield
@@ -98,22 +116,17 @@ def sync_portals(portal_id: str | None = Query(default=None)):
             status_code=400,
             detail=f"Invalid portal_id '{portal_id}'. Allowed: {list(ALLOWED_PORTALS)}",
         )
-    return registry.sync_all(portal_id=portal_id)
+    summary = registry.sync_all(portal_id=portal_id)
+    # Rebuild starter questions for portals whose docs changed (no-op when nothing changed)
+    for pid, status in suggestion_service.refresh(summary.keys()).items():
+        summary[pid]["suggestions"] = status
+    return summary
 
 
 def _valid_session_id(session_id: str) -> str:
     if not _SESSION_ID_RE.match(session_id or ""):
         raise HTTPException(status_code=400, detail="Invalid session_id format.")
     return session_id
-
-
-def _history_from_session(session: dict[str, Any]) -> list[dict[str, str]]:
-    """Last MAX_HISTORY_TURNS saved turns as role/content messages (already PII-masked)."""
-    messages: list[dict[str, str]] = []
-    for turn in session.get("turns", [])[-settings.MAX_HISTORY_TURNS:]:
-        messages.append({"role": "user", "content": turn.get("question", "")})
-        messages.append({"role": "assistant", "content": turn.get("answer", "")})
-    return [m for m in messages if m["content"]]
 
 
 def _last_matched_topic(session: dict[str, Any] | None, history: list[dict[str, str]]) -> str:
@@ -133,27 +146,28 @@ async def run_chat(
     verified_portal: str,
     on_status: Callable[[str], None] | None = None,
 ) -> ChatResponse:
-    # 1. PII masking BEFORE logging, retrieval, LLM calls or storage
+    # 1. PII masking BEFORE logging, token counting, retrieval, LLM calls or storage
     masked_question, redacted_types = mask_pii(request.question)
     if redacted_types:
         logger.info("[%s] Masked PII categories in query: %s", verified_portal, redacted_types)
     question = normalize_query(masked_question)
 
-    # 2. History: client-sent history wins (backwards compatible); otherwise use the saved session
+    # 2. Conversation state. The FULL history lives in the session; only a curated slice is sent to the model.
     session = (
         session_store.get(verified_portal, request.session_id) if request.session_id else None
     )
-    if request.history:
-        history = mask_history([{"role": t.role, "content": t.content} for t in request.history])
-    elif session:
-        history = _history_from_session(session)
-    else:
-        history = []
+    messages = ensure_messages(session)
+    if not messages and request.history:  # stateless client that sends its own history
+        messages = messages_from_history(
+            mask_history([{"role": t.role, "content": t.content} for t in request.history])
+        )
+    summary = (session or {}).get("summary", "")
+    summary_tokens = int((session or {}).get("summary_tokens") or estimate_tokens(summary))
+    summarized_up_to = int((session or {}).get("summarized_up_to", 0) or 0)
+    state = update_state((session or {}).get("state"), question)  # exact values kept verbatim
 
-    window = settings.MAX_HISTORY_TURNS
-    chat_summary = ""
-    if session and len(session.get("turns", [])) > window:
-        chat_summary = build_rolling_chat_summary(session["turns"][:-window])
+    ctx = None
+    estimated_counts = False
 
     # 3. Small-talk shortcut: no search, no LLM call, no tokens
     reply = small_talk_reply(question, verified_portal)
@@ -168,26 +182,55 @@ async def run_chat(
             attempts_used=0,
             model="",
         )
+        user_tokens, assistant_tokens, estimated_counts = estimate_tokens(question), estimate_tokens(reply), True
     else:
-        # 4. Route strictly to this portal's isolated FAISS + BM25 index
+        # 4. Real token count of the new message; reject oversized input instead of sending it
+        question_tokens = await token_counter.count(question)
+        try:
+            check_input_size(question_tokens)
+        except MessageTooLong as exc:
+            raise HTTPException(status_code=413, detail=str(exc))
+
+        system_tokens = await token_counter.system_tokens(
+            verified_portal, build_portal_instructions(verified_portal)
+        )
+
+        # 5. Prompt = summary + exact values + recent messages (newest -> oldest within HISTORY_BUDGET) + new message
+        ctx = build_context(
+            messages=messages,
+            summarized_up_to=summarized_up_to,
+            summary=summary,
+            summary_tokens=summary_tokens,
+            state=state,
+            system_tokens=system_tokens,
+            question_tokens=question_tokens,
+        )
+
+        # 6. Route strictly to this portal's isolated FAISS + BM25 index
         response = await llm_client.generate_answer(
             retriever=registry.get_store(verified_portal),
             portal_id=verified_portal,
-            history=history,
+            history=ctx.history,
             question=question,
             static_root=registry.static_root,
             on_status=on_status,
-            last_topic=_last_matched_topic(session, history),
-            chat_summary=chat_summary,
+            last_topic=_last_matched_topic(session, ctx.history),
+            chat_summary=ctx.summary,
+            state_text=ctx.state_text,
         )
+        user_tokens = question_tokens
+        if response.usage.completion_tokens:
+            assistant_tokens = response.usage.completion_tokens
+        else:  # refusal / error text that never went through the model
+            assistant_tokens, estimated_counts = estimate_tokens(response.answer), True
 
     response.session_id = request.session_id
     response.pii_redacted = redacted_types
 
-    # 5. Persist the (masked) turn
+    # 7. Persist the (masked) turn. Every message keeps its token_count so nothing is recounted later.
     if request.session_id:
         try:
-            session_store.append_turn(
+            saved = session_store.append_turn(
                 verified_portal,
                 request.session_id,
                 {
@@ -203,11 +246,43 @@ async def run_chat(
                     "attempts_used": response.attempts_used,
                     "pii_redacted": redacted_types,
                 },
+                user_tokens=user_tokens,
+                assistant_tokens=assistant_tokens,
+                state=state,
+                estimated=estimated_counts,
             )
+            # 8. Fold messages that fell out of the budget into the summary, in the background
+            if build_context(
+                messages=ensure_messages(saved),
+                summarized_up_to=int(saved.get("summarized_up_to", 0) or 0),
+                summary=saved.get("summary", ""),
+                summary_tokens=int(saved.get("summary_tokens", 0) or 0),
+                state=state,
+                system_tokens=0,
+                question_tokens=0,
+            ).needs_summary:
+                summarizer.schedule(verified_portal, request.session_id)
         except Exception:
             logger.exception("Could not save session %s", request.session_id)
 
-    # 6. Log PII-masked query, reply, mode, and citations
+    # 9. Log token budget per request (system / summary / history / output) and the PII-masked chat
+    if ctx is not None:
+        log_context_budget(
+            logger,
+            verified_portal,
+            request.session_id,
+            window=settings.MODEL_CONTEXT_WINDOW,
+            reserved_for_output=settings.RESERVED_FOR_OUTPUT,
+            system_tokens=ctx.system_tokens,
+            summary_tokens=ctx.summary_tokens,
+            state_tokens=ctx.state_tokens,
+            history_tokens=ctx.history_tokens,
+            history_messages=len(ctx.history),
+            question_tokens=ctx.question_tokens,
+            estimated_total=ctx.total_estimate,
+            output_tokens=response.usage.completion_tokens,
+            actual_prompt_tokens=response.usage.prompt_tokens,
+        )
     log_chat_interaction(
         logger=logger,
         portal_id=verified_portal,
@@ -257,6 +332,8 @@ async def chat_stream(
             try:
                 result = task.result()
                 yield _sse({"type": "answer", **result.model_dump()})
+            except HTTPException as exc:  # e.g. message too long
+                yield _sse({"type": "error", "message": str(exc.detail)})
             except Exception:
                 logger.exception("Streaming chat failed")
                 yield _sse({"type": "error", "message": "The documentation assistant is temporarily unavailable. Please try again shortly."})
@@ -338,6 +415,24 @@ def get_session_tokens(
             }
             for t in turns
         ],
+    }
+
+
+@app.get("/api/v1/suggestions", dependencies=[Depends(enforce_rate_limit)])
+def get_suggestions(
+    portal_id: str = Query(...),
+    x_portal_key: str | None = Header(default=None, alias="X-Portal-Key"),
+):
+    """Starter questions + one-line description generated from the portal's docs."""
+    verified_portal = verify_portal_access(portal_id, x_portal_key)
+    data = suggestion_service.load(verified_portal)
+    if not data:
+        raise HTTPException(status_code=404, detail="No suggestions generated yet.")
+    return {
+        "portal_id": verified_portal,
+        "description": data.get("description", ""),
+        "questions": data.get("questions", []),
+        "generated_at": data.get("generated_at", ""),
     }
 
 

@@ -201,12 +201,10 @@ def parse_document(
     portal: str | None = None,
 ) -> LoadedDoc:
     parts = Path(name).parts
-    if len(parts) > 1:
-        doc_portal = parts[0].lower()
-        category = "/".join(parts[1:-1])
-    else:
-        doc_portal = (portal or "").strip().lower()
-        category = ""
+    folder = parts[0] if len(parts) > 1 else None
+    category = "/".join(parts[1:-1]) if len(parts) > 1 else ""
+    # The portal id is passed in by the loader; the folder name may differ from it
+    doc_portal = (portal or (folder or "")).strip().lower()
 
     meta, body = parse_frontmatter(raw_text)
     images = list(dict.fromkeys(IMAGE_RE.findall(body)))
@@ -235,6 +233,7 @@ def parse_document(
             relative_path=Path(name).as_posix(),
             section=sec_path,
             frontmatter=meta,
+            folder=folder,
         )
         for text_chunk in _pack_blocks(blocks, chunk_size):
             chunks.append({
@@ -261,14 +260,29 @@ def parse_document(
     )
 
 
+def resolve_portal_folder(docs_root: Path, portal: str) -> str:
+    """
+    Folder (under docs/) that holds a portal's docs: the configured name, e.g.
+    govcon360-system-documentation, or the older docs/<portal>/ layout if that is what exists.
+    """
+    from config import settings
+
+    configured = settings.PORTAL_DOC_FOLDERS.get(portal, portal)
+    if (Path(docs_root) / configured).is_dir():
+        return configured
+    if (Path(docs_root) / portal).is_dir():
+        return portal
+    return configured
+
+
 def load_portal_docs(
     docs_root: Path,
     portal: str,
     chunk_size: int,
 ) -> dict[str, LoadedDoc]:
-    """Scan ONLY docs/<portal>/**.mdx for strict 1-to-1 portal isolation."""
+    """Scan ONLY the portal's own docs folder (all sub-folders) for strict 1-to-1 portal isolation."""
     docs: dict[str, LoadedDoc] = {}
-    portal_dir = Path(docs_root) / portal
+    portal_dir = Path(docs_root) / resolve_portal_folder(docs_root, portal)
     if not portal_dir.is_dir():
         logger.warning("Portal docs folder not found: %s", portal_dir)
         return docs

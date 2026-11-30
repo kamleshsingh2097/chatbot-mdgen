@@ -12,6 +12,7 @@ import json
 
 from config import ALLOWED_PORTALS
 from store import PortalRegistry
+from suggestions import SuggestionService
 
 
 def main() -> None:
@@ -27,6 +28,17 @@ def main() -> None:
     registry = PortalRegistry()
     target = None if args.portal == "all" else args.portal
     summary = registry.sync_all(portal_id=target)
+
+    # Rebuild starter questions for portals whose docs changed (needs GEMINI_API_KEY)
+    try:
+        from ai_client import create_llm_client
+
+        statuses = SuggestionService(registry, create_llm_client()).refresh(summary.keys())
+        for pid, status in statuses.items():
+            summary[pid]["suggestions"] = status
+    except Exception as exc:  # e.g. no API key: indexing still succeeded
+        print(f"Starter questions skipped: {exc}")
+
     print(json.dumps(summary, indent=2))
 
 

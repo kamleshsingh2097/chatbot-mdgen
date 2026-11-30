@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from chat_utils import build_rolling_chat_summary
+from context_manager import messages_from_turns, new_message
 from config import ALLOWED_PORTALS, settings
 from logger_config import get_logger
 
@@ -85,7 +86,20 @@ class SessionStore:
         items.sort(key=lambda item: item["updated_at"], reverse=True)
         return items
 
-    def append_turn(self, portal_id: str, session_id: str, turn: dict[str, Any]) -> dict[str, Any]:
+    def append_turn(
+        self,
+        portal_id: str,
+        session_id: str,
+        turn: dict[str, Any],
+        user_tokens: int = 0,
+        assistant_tokens: int = 0,
+        state: dict[str, Any] | None = None,
+        estimated: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Save one question/answer turn. The FULL message list is kept (with a token_count per message,
+        counted once, here); the summary fields only control what is sent to the model.
+        """
         with self._lock:
             data = self._read()
             sessions = data.setdefault(portal_id, {})
@@ -108,16 +122,50 @@ class SessionStore:
                 }
                 sessions[session_id] = session
 
+            # Sessions saved before token budgets existed get their message list built once, here
+            if "messages" not in session:
+                session["messages"] = messages_from_turns(session["turns"])
+            session.setdefault("summary", "")
+            session.setdefault("summary_tokens", 0)
+            session.setdefault("summarized_up_to", 0)
+            session.setdefault("state", {})
+
             turn = dict(turn)
             turn["turn_id"] = len(session["turns"]) + 1
             turn["timestamp"] = now
             session["turns"].append(turn)
+
+            next_id = (session["messages"][-1]["id"] if session["messages"] else 0) + 1
+            session["messages"].append(
+                new_message(next_id, "user", str(turn.get("question", "")), user_tokens, now, estimated)
+            )
+            session["messages"].append(
+                new_message(next_id + 1, "assistant", str(turn.get("answer", "")), assistant_tokens, now, estimated)
+            )
+            if state is not None:
+                session["state"] = state
+
             session["total_tokens"] += int(turn.get("usage", {}).get("total_tokens", 0) or 0)
             session["updated_at"] = now
             session["chat_summary"] = build_rolling_chat_summary(session["turns"])
 
             self._write(data)
             return session
+
+    def set_summary(
+        self, portal_id: str, session_id: str, summary: str, summary_tokens: int, upto_message_id: int
+    ) -> bool:
+        """Save a new rolling summary. Only moves forward, so a late or duplicate run can never undo newer work."""
+        with self._lock:
+            data = self._read()
+            session = data.get(portal_id, {}).get(session_id)
+            if not session or upto_message_id <= int(session.get("summarized_up_to", 0) or 0):
+                return False
+            session["summary"] = summary
+            session["summary_tokens"] = int(summary_tokens)
+            session["summarized_up_to"] = int(upto_message_id)
+            self._write(data)
+            return True
 
     def delete(self, portal_id: str, session_id: str) -> bool:
         with self._lock:

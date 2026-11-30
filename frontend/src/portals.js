@@ -1,4 +1,7 @@
 // The three isolated documentation portals served by the backend.
+// `blurb` and `examples` are only a FALLBACK: the backend generates a description and starter
+// questions from the MDX docs after each sync (see GET /api/v1/suggestions) and the widget
+// uses those whenever they exist.
 export const PORTALS = {
   public: {
     label: 'Public',

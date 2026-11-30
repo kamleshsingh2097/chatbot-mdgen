@@ -123,4 +123,7 @@ class SessionDetail(BaseModel):
     total_tokens: int = 0
     created_at: str = ""
     updated_at: str = ""
+    summary: str = ""
+    summarized_up_to: int = 0
+    state: dict = Field(default_factory=dict)
     turns: list[TurnRecord] = Field(default_factory=list)

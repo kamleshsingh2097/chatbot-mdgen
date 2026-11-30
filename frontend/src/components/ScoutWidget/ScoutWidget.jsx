@@ -1,33 +1,71 @@
 import { useEffect, useRef, useState } from 'react';
-import { PORTAL_ID, askScout, loadSession, newSessionId } from '../../services/scoutApi';
+import { PORTAL, askScout, loadSuggestions } from '../../services/scoutApi';
 import ChatHeader from './ChatHeader';
+import ChatHistory from './ChatHistory';
 import ChatInput from './ChatInput';
 import ChatLauncher from './ChatLauncher';
 import ChatMessages from './ChatMessages';
+import Icon from './Icon';
 import './ScoutWidget.css';
 
-const SESSION_STORE = `scout_session_${PORTAL_ID}`;
+const HISTORY_STORAGE_KEY = 'scout-chat-history';
+
+function readChatHistory() {
+  try {
+    const savedHistory = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!savedHistory) return [];
+
+    const parsedHistory = JSON.parse(savedHistory);
+    return Array.isArray(parsedHistory)
+      ? parsedHistory.filter(
+          (conversation) =>
+            conversation &&
+            typeof conversation.id === 'string' &&
+            typeof conversation.title === 'string' &&
+            Array.isArray(conversation.messages) &&
+            typeof conversation.createdAt === 'string' &&
+            typeof conversation.updatedAt === 'string' &&
+            !Number.isNaN(Date.parse(conversation.updatedAt)),
+        )
+      : [];
+  } catch (error) {
+    console.error('Failed to load chat history:', error);
+    return [];
+  }
+}
 
 export default function ScoutWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [conversations, setConversations] = useState(readChatHistory);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isViewingHistoryConversation, setIsViewingHistoryConversation] =
+    useState(false);
+  const [isHistoryConversation, setIsHistoryConversation] = useState(false);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [status, setStatus] = useState('');
   const [feedback, setFeedback] = useState({});
-  const [sessionId, setSessionId] = useState(
-    () => localStorage.getItem(SESSION_STORE) || newSessionId(),
-  );
+  const [conversationBeforeHistory, setConversationBeforeHistory] =
+    useState(null);
+  const [showSuggestions, setShowSuggestions] = useState(true);
+
+  const [status, setStatus] = useState('');
+  const [portalInfo, setPortalInfo] = useState(PORTAL);
 
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
-  const restoredRef = useRef(false);
+  const suggestionsLoadedRef = useRef(false);
 
   useEffect(() => {
-    localStorage.setItem(SESSION_STORE, sessionId);
-  }, [sessionId]);
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(conversations));
+    } catch (error) {
+      console.error('Failed to save chat history:', error);
+    }
+  }, [conversations]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -41,37 +79,86 @@ export default function ScoutWidget() {
     }
   }, [isOpen]);
 
-  // First time the panel opens, bring back the saved conversation for this browser
-  useEffect(() => {
-    if (!isOpen || restoredRef.current) return undefined;
-    restoredRef.current = true;
-    const controller = new AbortController();
-    loadSession(sessionId, controller.signal)
-      .then((restored) => {
-        if (restored && restored.length) {
-          setMessages((current) => (current.length ? current : restored));
-        }
-      })
-      .catch(() => {
-        /* a missing or unreachable history just means we start fresh */
-      });
-    return () => controller.abort();
-  }, [isOpen, sessionId]);
-
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // First time the panel opens, replace the built-in starter questions with the ones the
+  // backend generated from the current docs (silently keeps the fallback if unavailable)
+  useEffect(() => {
+    if (!isOpen || suggestionsLoadedRef.current) return;
+    suggestionsLoadedRef.current = true;
+    loadSuggestions().then((generated) => {
+      if (!generated) return;
+      const shuffled = [...generated.questions].sort(() => Math.random() - 0.5);
+      setPortalInfo((current) => ({
+        ...current,
+        blurb: generated.description || current.blurb,
+        examples: shuffled.slice(0, 3),
+      }));
+    });
+  }, [isOpen]);
 
   const handleSendMessage = async (rawText) => {
     const question = rawText.trim();
 
-    if (!question || isLoading) return;
+    if (
+      !question ||
+      isLoading ||
+      isHistoryOpen ||
+      isViewingHistoryConversation
+    ) {
+      return;
+    }
 
-    setMessages((current) => [
-      ...current,
-      { id: Date.now(), role: 'user', content: question },
-    ]);
+    const conversationId =
+      activeConversationId ||
+      `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const timestamp = new Date().toISOString();
+    setShowSuggestions(false);
+
+    const userMessage = {
+      id: Date.now(),
+      role: 'user',
+      content: question,
+      createdAt: timestamp,
+    };
+    const nextMessages = [...messages, userMessage];
+
+    setActiveConversationId(conversationId);
+    setMessages(nextMessages);
     setInput('');
     setIsLoading(true);
     setStatus('Searching documentation…');
+    setConversations((current) => {
+      const existing = current.find(
+        (conversation) => conversation.id === conversationId,
+      );
+
+      if (existing) {
+        return current.map((conversation) =>
+          conversation.id === conversationId
+            ? {
+                ...conversation,
+                messages: [
+                  ...conversation.messages,
+                  nextMessages[nextMessages.length - 1],
+                ],
+                updatedAt: timestamp,
+              }
+            : conversation,
+        );
+      }
+
+      return [
+        {
+          id: conversationId,
+          title: question,
+          messages: nextMessages,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+        ...current,
+      ];
+    });
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -79,39 +166,72 @@ export default function ScoutWidget() {
     try {
       const result = await askScout({
         message: question,
-        sessionId,
+        sessionId: conversationId, // the backend keeps the conversation context under this id
         signal: controller.signal,
         onStatus: setStatus,
       });
 
-      setMessages((current) => {
-        const next = [...current];
-        if (result.piiRedacted.length > 0) {
-          // Show what was actually searched and stored: sensitive values replaced by placeholders
-          for (let i = next.length - 1; i >= 0; i -= 1) {
-            if (next[i].role === 'user') {
-              next[i] = { ...next[i], content: result.question };
-              break;
-            }
-          }
-        }
-        next.push({ id: Date.now() + 1, role: 'assistant', ...result });
-        return next;
-      });
+      const assistantMessage = {
+        id: Date.now() + 1,
+        role: 'assistant',
+        content: result.content,
+        mode: result.mode,
+        sources: result.sources || [],
+        relatedQuestions: result.relatedQuestions || [],
+        usage: result.usage,
+        model: result.model,
+        attemptsUsed: result.attemptsUsed,
+        createdAt: new Date().toISOString(),
+      };
+
+      // If sensitive values were masked, keep only the masked wording (screen and saved history)
+      const maskedQuestion = result.piiRedacted.length > 0 ? result.question : null;
+      const applyMask = (list) =>
+        maskedQuestion
+          ? list.map((m) => (m.id === userMessage.id ? { ...m, content: maskedQuestion } : m))
+          : list;
+
+      setMessages((current) => [...applyMask(current), assistantMessage]);
+      setConversations((current) =>
+        current.map((conversation) =>
+          conversation.id === conversationId
+            ? {
+                ...conversation,
+                title:
+                  maskedQuestion && conversation.title === question
+                    ? maskedQuestion
+                    : conversation.title,
+                messages: [...applyMask(conversation.messages), assistantMessage],
+                updatedAt: assistantMessage.createdAt,
+              }
+            : conversation,
+        ),
+      );
     } catch (error) {
       if (error.name === 'AbortError') return;
-      setMessages((current) => [
-        ...current,
-        {
-          id: Date.now() + 1,
-          role: 'assistant',
-          content:
-            error instanceof TypeError
-              ? "Can't reach the documentation server. Check that the backend is running."
-              : error.message || 'Sorry, I could not get an answer. Please try again.',
-          isError: true,
-        },
-      ]);
+      const errorMessage = {
+        id: Date.now() + 1,
+        role: 'assistant',
+        content:
+          error instanceof TypeError
+            ? "Can't reach the documentation server. Check that the backend is running."
+            : error.message ||
+              'Sorry, I could not get an answer. Please try again.',
+        isError: true,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((current) => [...current, errorMessage]);
+      setConversations((current) =>
+        current.map((conversation) =>
+          conversation.id === conversationId
+            ? {
+                ...conversation,
+                messages: [...conversation.messages, errorMessage],
+                updatedAt: errorMessage.createdAt,
+              }
+            : conversation,
+        ),
+      );
     } finally {
       setIsLoading(false);
       setStatus('');
@@ -119,17 +239,131 @@ export default function ScoutWidget() {
   };
 
   const resetChat = () => {
-    abortRef.current?.abort();
-    setIsLoading(false);
-    setStatus('');
     setMessages([]);
+    setActiveConversationId(null);
+    setIsHistoryOpen(false);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(false);
     setFeedback({});
     setInput('');
-    setSessionId(newSessionId());
+    setShowSuggestions(true);
+  };
+
+  const clearHistory = () => {
+    if (
+      !window.confirm(
+        'Clear all saved conversations? This cannot be undone.',
+      )
+    ) {
+      return;
+    }
+
+    setConversations([]);
+    setMessages([]);
+    setActiveConversationId(null);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(false);
+    setFeedback({});
+    setInput('');
+    setShowSuggestions(true);
+  };
+
+  const deleteActiveConversation = () => {
+    if (!activeConversationId) return;
+    if (!window.confirm('Delete this conversation? This cannot be undone.')) {
+      return;
+    }
+
+    setConversations((current) =>
+      current.filter(
+        (conversation) => conversation.id !== activeConversationId,
+      ),
+    );
+    setMessages([]);
+    setActiveConversationId(null);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(false);
+    setIsHistoryOpen(true);
+    setFeedback({});
+    setInput('');
+    setShowSuggestions(true);
+  };
+
+  const openConversation = (conversation) => {
+    setMessages(conversation.messages);
+    setActiveConversationId(conversation.id);
+    setIsHistoryOpen(false);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(true);
+    setFeedback({});
+    setShowSuggestions(false);
+  };
+
+  const deleteConversation = (conversation) => {
+    if (!window.confirm('Delete this conversation? This cannot be undone.')) {
+      return;
+    }
+
+    setConversations((current) =>
+      current.filter((item) => item.id !== conversation.id),
+    );
+  };
+
+  const renameConversation = (conversation, nextTitle) => {
+    if (!nextTitle || nextTitle === conversation.title) return;
+
+    setConversations((current) =>
+      current.map((item) =>
+        item.id === conversation.id
+          ? { ...item, title: nextTitle, updatedAt: new Date().toISOString() }
+          : item,
+      ),
+    );
   };
 
   const openChat = () => {
     setIsOpen(true);
+  };
+
+  const toggleHistory = () => {
+    setConversationBeforeHistory({
+      messages,
+      activeConversationId,
+      input,
+      feedback,
+      isViewingHistoryConversation,
+      showSuggestions,
+    });
+    setIsHistoryOpen(true);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(false);
+    setFeedback({});
+  };
+
+  const backToHistory = () => {
+    setIsHistoryOpen(true);
+    setIsViewingHistoryConversation(false);
+    setIsHistoryConversation(false);
+    setFeedback({});
+  };
+
+  const backFromHistoryToLatest = () => {
+    if (conversationBeforeHistory) {
+      setMessages(conversationBeforeHistory.messages);
+      setActiveConversationId(conversationBeforeHistory.activeConversationId);
+      setInput(conversationBeforeHistory.input);
+      setFeedback(conversationBeforeHistory.feedback);
+      setShowSuggestions(conversationBeforeHistory.showSuggestions);
+      setIsViewingHistoryConversation(
+        conversationBeforeHistory.isViewingHistoryConversation,
+      );
+      setIsHistoryConversation(false);
+      setIsHistoryOpen(false);
+      setConversationBeforeHistory(null);
+      return;
+    }
+
+    resetChat();
   };
 
   const copyText = async (text) => {
@@ -155,35 +389,78 @@ export default function ScoutWidget() {
         >
           <ChatHeader
             isExpanded={isExpanded}
-            onReset={resetChat}
+            isHistoryOpen={isHistoryOpen}
+            isLoading={isLoading}
+            onBack={isHistoryConversation ? backToHistory : null}
+            onBackToLatest={
+              isHistoryOpen && !isHistoryConversation
+                ? backFromHistoryToLatest
+                : null
+            }
+            onToggleHistory={toggleHistory}
             onToggleExpand={() => setIsExpanded((expanded) => !expanded)}
             onClose={() => setIsOpen(false)}
           />
 
           <main className="scout-conversation" ref={scrollRef}>
-            <ChatMessages
-              messages={messages}
-              isLoading={isLoading}
-              status={status}
-              feedback={feedback}
-              onFeedback={(messageId, value) =>
-                setFeedback((current) => ({
-                  ...current,
-                  [messageId]: value,
-                }))
-              }
-              onCopy={copyText}
-              onSendMessage={handleSendMessage}
-            />
+            {isHistoryOpen ? (
+              <ChatHistory
+                conversations={conversations}
+                onSelectConversation={openConversation}
+                onClearHistory={clearHistory}
+                onDeleteConversation={deleteConversation}
+                onRenameConversation={renameConversation}
+              />
+            ) : (
+              <ChatMessages
+                messages={messages}
+                isLoading={isLoading}
+                isReadOnly={isViewingHistoryConversation}
+                feedback={feedback}
+                onFeedback={(messageId, value) =>
+                  setFeedback((current) => ({
+                    ...current,
+                    [messageId]: value,
+                  }))
+                }
+                onCopy={copyText}
+                onSendMessage={handleSendMessage}
+                showSuggestions={showSuggestions}
+                portalInfo={portalInfo}
+                status={status}
+              />
+            )}
           </main>
 
-          <ChatInput
-            inputRef={inputRef}
-            value={input}
-            isLoading={isLoading}
-            onChange={setInput}
-            onSendMessage={handleSendMessage}
-          />
+          {isHistoryOpen ? (
+            <footer className="scout-history-footer">
+              <button type="button" onClick={resetChat}>
+                <Icon name="edit" size={16} />
+                New conversation
+              </button>
+            </footer>
+          ) : isViewingHistoryConversation ? (
+            <footer className="scout-readonly-footer">
+              <span>Previous conversation (read-only)</span>
+              <button
+                type="button"
+                onClick={deleteActiveConversation}
+                className="scout-readonly-icon-button scout-readonly-delete"
+                title="Delete conversation"
+                aria-label="Delete this conversation"
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            </footer>
+          ) : (
+            <ChatInput
+              inputRef={inputRef}
+              value={input}
+              isLoading={isLoading}
+              onChange={setInput}
+              onSendMessage={handleSendMessage}
+            />
+          )}
         </section>
       )}
     </>

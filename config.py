@@ -26,6 +26,10 @@ class Settings:
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     MAX_OUTPUT_TOKENS: int = int(os.getenv("MAX_OUTPUT_TOKENS", "4096"))
+    # Auto-generated starter questions (rebuilt after a sync that changes a portal's docs)
+    SUGGESTIONS_ENABLED: bool = os.getenv("SUGGESTIONS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+    SUGGESTIONS_COUNT: int = max(1, int(os.getenv("SUGGESTIONS_COUNT", "5")))
+    SUGGESTIONS_MAX_PAGES: int = max(5, int(os.getenv("SUGGESTIONS_MAX_PAGES", "60")))
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
     # Backup model used automatically when the primary model errors or times out.
     # Leave empty (or equal to GEMINI_MODEL) to disable fallback.
@@ -47,6 +51,15 @@ class Settings:
     REFUSAL_DISTANCE: float = float(os.getenv("REFUSAL_DISTANCE", "1.4"))
     BM25_MIN_SCORE: float = float(os.getenv("BM25_MIN_SCORE", "3.0"))
     CHUNK_WORDS: int = int(os.getenv("CHUNK_WORDS", "160"))
+    # --- Chat context: TOKEN BUDGET + ROLLING SUMMARY (tune per model) ---
+    MODEL_CONTEXT_WINDOW: int = int(os.getenv("MODEL_CONTEXT_WINDOW", "32000"))
+    RESERVED_FOR_OUTPUT: int = int(os.getenv("RESERVED_FOR_OUTPUT", "1500"))
+    HISTORY_BUDGET: int = int(os.getenv("HISTORY_BUDGET", "4000"))
+    SUMMARY_MAX_TOKENS: int = int(os.getenv("SUMMARY_MAX_TOKENS", "400"))
+    MIN_RECENT_MESSAGES: int = max(1, int(os.getenv("MIN_RECENT_MESSAGES", "4")))
+    MAX_INPUT_TOKENS: int = int(os.getenv("MAX_INPUT_TOKENS", "4000"))
+    # Room kept free for retrieved doc chunks and tool declarations inside the window
+    OVERHEAD_RESERVE_TOKENS: int = int(os.getenv("OVERHEAD_RESERVE_TOKENS", "3500"))
     # Search retries (original query -> query + last topic -> keyword-only query)
     MAX_SEARCH_ATTEMPTS: int = max(1, int(os.getenv("MAX_SEARCH_ATTEMPTS", "3")))
 
@@ -65,11 +78,20 @@ class Settings:
     }
     SYNC_ADMIN_KEY: str = os.getenv("SYNC_ADMIN_KEY", "")
 
-    # Per-portal Docusaurus base URLs for citation links
+    # Which folder under docusaurus/docs/ holds each portal's documentation
+    # (falls back to the old layout docs/<portal>/ when the folder below does not exist)
+    PORTAL_DOC_FOLDERS: dict[str, str] = {
+        "client": os.getenv("DOCS_FOLDER_CLIENT", "client-documentation").strip().strip("/"),
+        "public": os.getenv("DOCS_FOLDER_PUBLIC", "govcon360-system-documentation").strip().strip("/"),
+        "admin": os.getenv("DOCS_FOLDER_ADMIN", "admin-documentation").strip().strip("/"),
+    }
+
+    # Per-portal Docusaurus base URLs for citation links.
+    # Empty = use the portal's docs folder name, e.g. /client-documentation
     PORTAL_BASE_URLS: dict[str, str] = {
-        "client": os.getenv("BASE_URL_CLIENT", "/client").rstrip("/"),
-        "public": os.getenv("BASE_URL_PUBLIC", "/public").rstrip("/"),
-        "admin": os.getenv("BASE_URL_ADMIN", "/admin").rstrip("/"),
+        "client": os.getenv("BASE_URL_CLIENT", "").strip().rstrip("/"),
+        "public": os.getenv("BASE_URL_PUBLIC", "").strip().rstrip("/"),
+        "admin": os.getenv("BASE_URL_ADMIN", "").strip().rstrip("/"),
     }
 
     # Network & guardrails

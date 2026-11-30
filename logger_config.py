@@ -79,3 +79,40 @@ def log_chat_interaction(
         "citations": citation_urls,
     }
     logger.info("CHAT_INTERACTION %s", json.dumps(payload, ensure_ascii=False))
+
+
+def log_context_budget(
+    logger: logging.Logger,
+    portal_id: str,
+    session_id: str | None,
+    *,
+    window: int,
+    reserved_for_output: int,
+    system_tokens: int,
+    summary_tokens: int,
+    state_tokens: int,
+    history_tokens: int,
+    history_messages: int,
+    question_tokens: int,
+    estimated_total: int,
+    output_tokens: int,
+    actual_prompt_tokens: int,
+) -> None:
+    """One JSON line per request so the budget can be tuned (system / summary / history / output)."""
+    payload = {
+        "event": "context_budget",
+        "portal_id": portal_id,
+        "session_id": session_id,
+        "window": window,
+        "reserved_for_output": reserved_for_output,
+        "system_tokens": system_tokens,
+        "summary_tokens": summary_tokens,
+        "state_tokens": state_tokens,
+        "history_tokens": history_tokens,
+        "history_messages": history_messages,
+        "question_tokens": question_tokens,
+        "estimated_prompt_total": estimated_total,
+        "actual_prompt_tokens": actual_prompt_tokens,
+        "output_tokens": output_tokens,
+    }
+    logger.info("CONTEXT_BUDGET %s", json.dumps(payload))
