@@ -5,7 +5,9 @@ import { defineConfig } from 'vite'
 // FastAPI backend, so no CORS setup is needed locally.
 const BACKEND = process.env.BACKEND_URL || 'http://localhost:8000'
 
+// https://vite.dev/config/
 export default defineConfig({
+  base: './',
   plugins: [react()],
   server: {
     proxy: {

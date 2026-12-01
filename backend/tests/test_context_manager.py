@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from config import settings
-from context_manager import (
+from app.config import settings
+from app.chat.context import (
     ConversationSummarizer,
     MessageTooLong,
     TokenCounter,
@@ -25,7 +25,7 @@ from context_manager import (
     select_recent,
     update_state,
 )
-from session_store import SessionStore
+from app.chat.sessions import SessionStore
 
 
 class FakeLLM:

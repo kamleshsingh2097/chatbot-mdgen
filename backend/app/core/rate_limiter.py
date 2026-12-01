@@ -9,7 +9,7 @@ import time
 from collections import defaultdict, deque
 from fastapi import HTTPException, Request, status
 
-from config import settings
+from app.config import settings
 
 
 class SlidingWindowRateLimiter:

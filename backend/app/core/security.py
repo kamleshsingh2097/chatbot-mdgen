@@ -9,8 +9,8 @@ from __future__ import annotations
 import hmac
 from fastapi import Header, HTTPException, status
 
-from config import ALLOWED_PORTALS, settings
-from logger_config import get_logger
+from app.config import ALLOWED_PORTALS, settings
+from app.core.logger import get_logger
 
 logger = get_logger(__name__)
 

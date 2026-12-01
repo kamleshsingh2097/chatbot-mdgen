@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
-from config import settings
+from app.config import settings
 
 
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{6,64}$"

@@ -6,7 +6,7 @@ import ChatInput from './ChatInput';
 import ChatLauncher from './ChatLauncher';
 import ChatMessages from './ChatMessages';
 import Icon from './Icon';
-import './ScoutWidget.css';
+import ScoutAvatar from './ScoutAvatar';
 
 const HISTORY_STORAGE_KEY = 'scout-chat-history';
 
@@ -37,19 +37,20 @@ function readChatHistory() {
 export default function ScoutWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isSidebarSearchOpen, setIsSidebarSearchOpen] = useState(false);
+  const [sidebarSearch, setSidebarSearch] = useState('');
   const [messages, setMessages] = useState([]);
   const [conversations, setConversations] = useState(readChatHistory);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isViewingHistoryConversation, setIsViewingHistoryConversation] =
     useState(false);
-  const [isHistoryConversation, setIsHistoryConversation] = useState(false);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [feedback, setFeedback] = useState({});
-  const [conversationBeforeHistory, setConversationBeforeHistory] =
-    useState(null);
   const [showSuggestions, setShowSuggestions] = useState(true);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
   const [status, setStatus] = useState('');
   const [portalInfo, setPortalInfo] = useState(PORTAL);
@@ -58,6 +59,10 @@ export default function ScoutWidget() {
   const inputRef = useRef(null);
   const abortRef = useRef(null);
   const suggestionsLoadedRef = useRef(false);
+  const activeConversationTitle =
+    conversations.find(
+      (conversation) => conversation.id === activeConversationId,
+    )?.title || 'New chat';
 
   useEffect(() => {
     try {
@@ -243,7 +248,7 @@ export default function ScoutWidget() {
     setActiveConversationId(null);
     setIsHistoryOpen(false);
     setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(false);
+    setIsMobileSidebarOpen(false);
     setFeedback({});
     setInput('');
     setShowSuggestions(true);
@@ -262,7 +267,6 @@ export default function ScoutWidget() {
     setMessages([]);
     setActiveConversationId(null);
     setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(false);
     setFeedback({});
     setInput('');
     setShowSuggestions(true);
@@ -282,7 +286,6 @@ export default function ScoutWidget() {
     setMessages([]);
     setActiveConversationId(null);
     setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(false);
     setIsHistoryOpen(true);
     setFeedback({});
     setInput('');
@@ -294,19 +297,21 @@ export default function ScoutWidget() {
     setActiveConversationId(conversation.id);
     setIsHistoryOpen(false);
     setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(true);
+    setIsMobileSidebarOpen(false);
     setFeedback({});
     setShowSuggestions(false);
   };
 
   const deleteConversation = (conversation) => {
-    if (!window.confirm('Delete this conversation? This cannot be undone.')) {
-      return;
-    }
+    setDeleteTarget(conversation);
+  };
 
+  const confirmDeleteConversation = () => {
+    if (!deleteTarget) return;
     setConversations((current) =>
-      current.filter((item) => item.id !== conversation.id),
+      current.filter((item) => item.id !== deleteTarget.id),
     );
+    setDeleteTarget(null);
   };
 
   const renameConversation = (conversation, nextTitle) => {
@@ -323,47 +328,6 @@ export default function ScoutWidget() {
 
   const openChat = () => {
     setIsOpen(true);
-  };
-
-  const toggleHistory = () => {
-    setConversationBeforeHistory({
-      messages,
-      activeConversationId,
-      input,
-      feedback,
-      isViewingHistoryConversation,
-      showSuggestions,
-    });
-    setIsHistoryOpen(true);
-    setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(false);
-    setFeedback({});
-  };
-
-  const backToHistory = () => {
-    setIsHistoryOpen(true);
-    setIsViewingHistoryConversation(false);
-    setIsHistoryConversation(false);
-    setFeedback({});
-  };
-
-  const backFromHistoryToLatest = () => {
-    if (conversationBeforeHistory) {
-      setMessages(conversationBeforeHistory.messages);
-      setActiveConversationId(conversationBeforeHistory.activeConversationId);
-      setInput(conversationBeforeHistory.input);
-      setFeedback(conversationBeforeHistory.feedback);
-      setShowSuggestions(conversationBeforeHistory.showSuggestions);
-      setIsViewingHistoryConversation(
-        conversationBeforeHistory.isViewingHistoryConversation,
-      );
-      setIsHistoryConversation(false);
-      setIsHistoryOpen(false);
-      setConversationBeforeHistory(null);
-      return;
-    }
-
-    resetChat();
   };
 
   const copyText = async (text) => {
@@ -387,23 +351,151 @@ export default function ScoutWidget() {
           }`}
           aria-label="Scout docs assistant"
         >
+          {deleteTarget && (
+            <div
+              className="scout-delete-overlay"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  setDeleteTarget(null);
+                }
+              }}
+            >
+              <div
+                className="scout-delete-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="scout-delete-title"
+              >
+                <h2 id="scout-delete-title">Delete conversation?</h2>
+                <p>This action cannot be undone.</p>
+                <div className="scout-delete-actions">
+                  <button
+                    type="button"
+                    className="scout-delete-cancel"
+                    onClick={() => setDeleteTarget(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="scout-delete-confirm"
+                    onClick={confirmDeleteConversation}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           <ChatHeader
             isExpanded={isExpanded}
-            isHistoryOpen={isHistoryOpen}
-            isLoading={isLoading}
-            onBack={isHistoryConversation ? backToHistory : null}
-            onBackToLatest={
-              isHistoryOpen && !isHistoryConversation
-                ? backFromHistoryToLatest
-                : null
+            isSidebarOpen={isMobileSidebarOpen}
+            onNewChat={resetChat}
+            onToggleSidebar={() =>
+              setIsMobileSidebarOpen((open) => !open)
             }
-            onToggleHistory={toggleHistory}
-            onToggleExpand={() => setIsExpanded((expanded) => !expanded)}
+            onToggleExpand={() => {
+              setIsExpanded((expanded) => !expanded);
+              setIsMobileSidebarOpen(false);
+            }}
             onClose={() => setIsOpen(false)}
           />
 
+          {isExpanded && (
+            <>
+              {isMobileSidebarOpen && (
+                <button
+                  type="button"
+                  className="scout-mobile-sidebar-backdrop"
+                  aria-label="Close chat history"
+                  onClick={() => setIsMobileSidebarOpen(false)}
+                />
+              )}
+              <aside
+                className={`scout-expanded-sidebar ${
+                  isMobileSidebarOpen ? 'scout-expanded-sidebar-open' : ''
+                }`}
+                aria-label="Chat history"
+              >
+              <div className="scout-expanded-sidebar-brand">
+                <div className="scout-expanded-sidebar-identity">
+                  <ScoutAvatar />
+                  <span>
+                    <strong>Scout</strong>
+                    <small>Docs Assistant</small>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="scout-expanded-sidebar-search"
+                  data-tooltip={
+                    isSidebarSearchOpen
+                      ? 'Close conversation search'
+                      : 'Search conversations'
+                  }
+                  aria-label={
+                    isSidebarSearchOpen
+                      ? 'Close conversation search'
+                      : 'Search conversations'
+                  }
+                  aria-expanded={isSidebarSearchOpen}
+                  onClick={() => {
+                    if (isSidebarSearchOpen) setSidebarSearch('');
+                    setIsSidebarSearchOpen(!isSidebarSearchOpen);
+                  }}
+                >
+                  <Icon name="search" size={18} />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="scout-expanded-new-chat"
+                onClick={resetChat}
+              >
+                <Icon name="edit" size={16} />
+                <span>New chat</span>
+              </button>
+              <ChatHistory
+                conversations={conversations}
+                onSelectConversation={openConversation}
+                onClearHistory={clearHistory}
+                onDeleteConversation={deleteConversation}
+                onRenameConversation={renameConversation}
+                showSidebarSearch
+                isSidebarSearchOpen={isSidebarSearchOpen}
+                sidebarSearch={sidebarSearch}
+                onSidebarSearchChange={setSidebarSearch}
+              />
+              </aside>
+            </>
+          )}
+
           <main className="scout-conversation" ref={scrollRef}>
-            {isHistoryOpen ? (
+            {isExpanded && (
+              <div className="scout-expanded-conversation-header">
+                <h1>{activeConversationTitle}</h1>
+                <div className="scout-expanded-conversation-actions">
+                  <button
+                    type="button"
+                    data-tooltip="Restore"
+                    aria-label="Restore chat"
+                    onClick={() => setIsExpanded(false)}
+                  >
+                    <Icon name="restore" />
+                  </button>
+                  <button
+                    type="button"
+                    data-tooltip="Close"
+                    aria-label="Close chat"
+                    onClick={() => setIsOpen(false)}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </div>
+              </div>
+            )}
+            {isHistoryOpen && !isExpanded ? (
               <ChatHistory
                 conversations={conversations}
                 onSelectConversation={openConversation}
@@ -432,7 +524,7 @@ export default function ScoutWidget() {
             )}
           </main>
 
-          {isHistoryOpen ? (
+          {isHistoryOpen && !isExpanded ? (
             <footer className="scout-history-footer">
               <button type="button" onClick={resetChat}>
                 <Icon name="edit" size={16} />

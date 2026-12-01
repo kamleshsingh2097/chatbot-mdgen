@@ -43,6 +43,20 @@ const ICON_PATHS = {
       <path d="m3 21 7-7" />
     </>
   ),
+  restore: (
+    <>
+      <path d="m21 3-7 7" />
+      <path d="M14 4v6h6" />
+      <path d="m3 21 7-7" />
+      <path d="M4 14h6v6" />
+    </>
+  ),
+  sidebar: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
   close: <path d="m18 6-12 12M6 6l12 12" />,
   send: (
     <>

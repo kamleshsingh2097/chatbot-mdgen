@@ -4,6 +4,7 @@
 __pycache__/
 *.pyc
 .env
+backend/.env
 models/all-MiniLM-L6-v2/
 .DS_Store
 myvenv/
@@ -12,15 +13,16 @@ session27_28/ai_knowledge_assistant/models/
 # Data directories and persistence files
 data/
 /data/
+backend/data/
 **/records.json
 **/*.faiss
 /rag_using_grep/upload/
 /rag_using_grep/chats/
 logs/
+backend/logs/
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
-docusaurus/
 
-#python ingest.py --portal all
+docusaurus/

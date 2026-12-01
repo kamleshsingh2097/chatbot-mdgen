@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react';
+
 import AnswerText from '../ScoutWidget/AnswerText';
 import Icon from '../ScoutWidget/Icon';
 import ScoutAvatar from '../ScoutWidget/ScoutAvatar';
@@ -11,6 +13,29 @@ export default function Chatbot({
   isReadOnly,
   showRelatedQuestions = false,
 }) {
+  const [showCopied, setShowCopied] = useState(false);
+  const copiedTimerRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const handleCopy = () => {
+    onCopy(message.content);
+    setShowCopied(true);
+    if (copiedTimerRef.current) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setShowCopied(false);
+    }, 900);
+  };
+
   return (
     <article className="scout-assistant-message">
       <div className="scout-assistant-label">
@@ -88,9 +113,15 @@ export default function Chatbot({
           </button>
           <button
             aria-label="Copy answer"
-            onClick={() => onCopy(message.content)}
+            className="scout-copy-button"
+            onClick={handleCopy}
           >
             <Icon name="copy" />
+            {showCopied && (
+              <span className="scout-copy-tooltip" role="status">
+                Copied
+              </span>
+            )}
           </button>
         </div>
 

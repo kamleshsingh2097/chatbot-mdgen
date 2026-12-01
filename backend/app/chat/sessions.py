@@ -17,10 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from chat_utils import build_rolling_chat_summary
-from context_manager import messages_from_turns, new_message
-from config import ALLOWED_PORTALS, settings
-from logger_config import get_logger
+from app.chat.utils import build_rolling_chat_summary
+from app.chat.context import messages_from_turns, new_message
+from app.config import ALLOWED_PORTALS, settings
+from app.core.logger import get_logger
 
 logger = get_logger(__name__)
 

@@ -13,11 +13,11 @@ from typing import Any, Callable
 from google import genai
 from google.genai import types
 
-from chat_utils import build_retry_queries
-from config import settings
-from interfaces import BaseLLMClient, BaseRetriever
-from logger_config import get_logger, log_token_usage
-from models import ChatResponse, RetrievedSource, TokenUsage
+from app.chat.utils import build_retry_queries, extract_used_source_ids, select_source_chunks
+from app.config import settings
+from app.llm.base import BaseLLMClient, BaseRetriever
+from app.core.logger import get_logger, log_token_usage
+from app.schemas import ChatResponse, RetrievedSource, TokenUsage
 
 logger = get_logger(__name__)
 
@@ -52,7 +52,10 @@ You are the dedicated documentation assistant for the **{portal_id.upper()}** po
 
 3. OUTPUT:
 - Reply with clean Markdown text only. Do not output JSON.
-- Do not write a manual list of sources; the server attaches clickable citations automatically.
+- Every retrieved chunk has an id such as S1, S2. Do not write source titles, links or a source list in the answer.
+- The LAST line of every answer that used the knowledge base must be exactly: [[sources: S1, S3]]
+  Replace S1, S3 with the ids of ONLY the chunks whose content you actually used. Leave out chunks you did not use.
+  If you used none (for example when you reply with the "I do not know" sentence), write: [[sources: none]]
 - Use text only. Never include images, screenshots, image links or Markdown image syntax in the answer; describe steps in words using the exact labels from the chunks.
 """.strip()
 
@@ -101,7 +104,7 @@ class SearchTracker:
     def __init__(self) -> None:
         self.searches = 0
         self.attempts = 0  # highest attempt number used by any search call
-        self.chunks: list[dict[str, Any]] = []
+        self.chunks: list[dict[str, Any]] = []  # every chunk retrieved this turn; each has a "source_id" (S1, S2, ...)
 
 
 StatusCallback = Callable[[str], None]
@@ -165,21 +168,24 @@ def make_search_tool(
         if not relevant:
             return {"answer": REFUSAL_ANSWER, "sources": []}
 
-        seen_keys = {(c["document"], c["chunk_index"]) for c in tracker.chunks}
+        # Give every distinct chunk of this turn a stable id (S1, S2, ...) the model can cite
+        ids_by_key = {(c["document"], c["chunk_index"]): c["source_id"] for c in tracker.chunks}
+        results = []
         for chunk in relevant:
             key = (chunk["document"], chunk["chunk_index"])
-            if key not in seen_keys:
-                tracker.chunks.append(chunk)
-                seen_keys.add(key)
-
-        return [
-            {
-                "title": chunk.get("title", chunk["document"]),
-                "section": chunk.get("section", ""),
-                "text": chunk["text"],
-            }
-            for chunk in relevant
-        ]
+            if key not in ids_by_key:
+                source_id = f"S{len(tracker.chunks) + 1}"
+                tracker.chunks.append({**chunk, "source_id": source_id})
+                ids_by_key[key] = source_id
+            results.append(
+                {
+                    "id": ids_by_key[key],
+                    "title": chunk.get("title", chunk["document"]),
+                    "section": chunk.get("section", ""),
+                    "text": chunk["text"],
+                }
+            )
+        return results
 
     return search_knowledge_base
 
@@ -433,6 +439,8 @@ class GeminiLLMClient(BaseLLMClient):
             )
 
         text = "" if response.function_calls else (getattr(response, "text", "") or "").strip()
+        # Remove the model's "[[sources: S1, S3]]" line from the answer and keep the ids it names
+        text, used_ids = extract_used_source_ids(text)
 
         if not text:
             mode, answer, sources = "refusal", EMPTY_ANSWER, []
@@ -443,7 +451,16 @@ class GeminiLLMClient(BaseLLMClient):
         elif not tracker.chunks:
             mode, answer, sources = "refusal", REFUSAL_ANSWER, []
         else:
-            mode, answer, sources = "rag", text, build_sources(tracker.chunks, static_root)
+            # Show only the chunks the answer used (not everything that was retrieved)
+            selected, how = select_source_chunks(tracker.chunks, used_ids)
+            logger.info(
+                "[%s] Sources by %s: %s (retrieved %d chunk(s))",
+                portal_id, how, [c["source_id"] for c in selected], len(tracker.chunks),
+            )
+            if selected:
+                mode, answer, sources = "rag", text, build_sources(selected, static_root)
+            else:
+                mode, answer, sources = "direct", text, []
 
         log_token_usage(
             logger=logger,

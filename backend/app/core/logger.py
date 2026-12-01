@@ -9,7 +9,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from config import settings
+from app.config import settings
 
 
 def get_logger(name: str) -> logging.Logger:

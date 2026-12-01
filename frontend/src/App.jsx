@@ -1,6 +1,5 @@
 
 import ScoutWidget from './components/ScoutWidget/ScoutWidget';
-import './App.css';
 
 function App() {
   return (

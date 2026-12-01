@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ai_client import build_portal_instructions, create_llm_client
-from chat_utils import normalize_query, small_talk_reply
-from context_manager import (
+from app.llm.client import build_portal_instructions, create_llm_client
+from app.chat.utils import normalize_query, small_talk_reply
+from app.chat.context import (
     ConversationSummarizer,
     MessageTooLong,
     TokenCounter,
@@ -29,9 +29,9 @@ from context_manager import (
     update_state,
     validate_budget,
 )
-from config import ALLOWED_PORTALS, settings
-from logger_config import get_logger, log_chat_interaction, log_context_budget
-from models import (
+from app.config import ALLOWED_PORTALS, settings
+from app.core.logger import get_logger, log_chat_interaction, log_context_budget
+from app.schemas import (
     SESSION_ID_PATTERN,
     ChatRequest,
     ChatResponse,
@@ -39,12 +39,12 @@ from models import (
     SessionListItem,
     TokenUsage,
 )
-from pii_masker import mask_history, mask_pii
-from rate_limiter import enforce_rate_limit
-from security import verify_portal_access, verify_sync_key
-from session_store import SessionStore
-from store import PortalRegistry
-from suggestions import SuggestionService
+from app.core.pii import mask_history, mask_pii
+from app.core.rate_limiter import enforce_rate_limit
+from app.core.security import verify_portal_access, verify_sync_key
+from app.chat.sessions import SessionStore
+from app.retrieval.store import PortalRegistry
+from app.chat.suggestions import SuggestionService
 
 logger = get_logger(__name__)
 

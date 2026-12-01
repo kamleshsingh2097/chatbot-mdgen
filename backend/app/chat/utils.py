@@ -201,3 +201,66 @@ def build_rolling_chat_summary(turns: list[dict[str, Any]], last_n: int = 5) -> 
             question = question[:117] + "..."
         points.append(f"- User asked '{question}' -> Answered: {short_answer}")
     return "\n".join(points)
+
+
+# ---------------------------------------------------------------------------
+# Sources: show only the chunks the answer actually used
+# ---------------------------------------------------------------------------
+
+# The model ends its answer with a line such as  [[sources: S1, S3]]  (or [[sources: none]]).
+# The server removes that line from the answer and uses the ids to pick the source chips.
+_SOURCES_MARKER_RE = re.compile(r"\[\[\s*sources?\s*:\s*([^\]]*?)\s*\]\]", re.IGNORECASE)
+_SOURCE_ID_RE = re.compile(r"^S\d+$")
+
+FALLBACK_MAX_SOURCES = 3
+FALLBACK_SCORE_RATIO = 0.6
+
+
+def extract_used_source_ids(text: str) -> tuple[str, list[str] | None]:
+    """
+    Returns (answer without the marker, ids).
+      ids is None  -> the model did not write a marker
+      ids is []    -> the model said it used no chunk ("none")
+      ids is [...] -> chunk ids such as ["S1", "S3"], in the order given, without duplicates
+    """
+    matches = list(_SOURCES_MARKER_RE.finditer(text or ""))
+    if not matches:
+        return (text or "").strip(), None
+
+    ids: list[str] = []
+    for match in matches:
+        for part in re.split(r"[,\s;]+", match.group(1).strip()):
+            part = part.strip().upper()
+            if _SOURCE_ID_RE.match(part) and part not in ids:
+                ids.append(part)
+    cleaned = _SOURCES_MARKER_RE.sub("", text).strip()
+    return cleaned, ids
+
+
+def fallback_source_chunks(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Used only when the model gave no usable marker: keep the chunks that scored close to the best one
+    (at most 3), instead of showing everything that was retrieved.
+    """
+    if not chunks:
+        return []
+    top = max(float(c.get("rrf_score", 0.0) or 0.0) for c in chunks)
+    if top <= 0:  # vector-only / bm25-only mode has no fused score: keep the first few in rank order
+        return chunks[:FALLBACK_MAX_SOURCES]
+    kept = [c for c in chunks if float(c.get("rrf_score", 0.0) or 0.0) >= FALLBACK_SCORE_RATIO * top]
+    return kept[:FALLBACK_MAX_SOURCES]
+
+
+def select_source_chunks(
+    chunks: list[dict[str, Any]], used_ids: list[str] | None
+) -> tuple[list[dict[str, Any]], str]:
+    """Returns (chunks to show as sources, how they were chosen: "model" | "none" | "fallback")."""
+    by_id = {c.get("source_id"): c for c in chunks}
+    if used_ids is not None:
+        chosen = [by_id[i] for i in used_ids if i in by_id]
+        if chosen:
+            return chosen, "model"
+        if not used_ids:  # the model explicitly said it used none
+            return [], "none"
+        # ids were written but none exist: do not trust them
+    return fallback_source_chunks(chunks), "fallback"

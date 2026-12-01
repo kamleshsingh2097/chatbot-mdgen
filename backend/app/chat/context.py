@@ -22,8 +22,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from config import settings
-from logger_config import get_logger
+from app.config import settings
+from app.core.logger import get_logger
 
 logger = get_logger(__name__)
 

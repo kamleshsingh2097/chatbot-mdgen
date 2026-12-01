@@ -1,6 +1,5 @@
 """
-CLI incremental ingestion script.
-Usage:
+CLI incremental ingestion script. Run it from the backend/ folder:
   python ingest.py --portal all
   python ingest.py --portal client
 """
@@ -10,9 +9,9 @@ from __future__ import annotations
 import argparse
 import json
 
-from config import ALLOWED_PORTALS
-from store import PortalRegistry
-from suggestions import SuggestionService
+from app.config import ALLOWED_PORTALS
+from app.retrieval.store import PortalRegistry
+from app.chat.suggestions import SuggestionService
 
 
 def main() -> None:
@@ -31,7 +30,7 @@ def main() -> None:
 
     # Rebuild starter questions for portals whose docs changed (needs GEMINI_API_KEY)
     try:
-        from ai_client import create_llm_client
+        from app.llm.client import create_llm_client
 
         statuses = SuggestionService(registry, create_llm_client()).refresh(summary.keys())
         for pid, status in statuses.items():

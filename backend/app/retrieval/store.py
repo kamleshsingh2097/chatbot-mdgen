@@ -17,12 +17,12 @@ from typing import Any
 import faiss
 import numpy as np
 
-from config import ALLOWED_PORTALS, settings
-from embedder import LocalEmbedder
-from hybrid import BM25Index, reciprocal_rank_fusion
-from interfaces import BaseEmbedder, BaseRetriever, BaseVectorStore
-from logger_config import get_logger
-from mdx_loader import LoadedDoc, load_portal_docs
+from app.config import ALLOWED_PORTALS, settings
+from app.retrieval.embedder import LocalEmbedder
+from app.retrieval.hybrid import BM25Index, reciprocal_rank_fusion
+from app.llm.base import BaseEmbedder, BaseRetriever, BaseVectorStore
+from app.core.logger import get_logger
+from app.retrieval.loader import LoadedDoc, load_portal_docs
 
 logger = get_logger(__name__)
 

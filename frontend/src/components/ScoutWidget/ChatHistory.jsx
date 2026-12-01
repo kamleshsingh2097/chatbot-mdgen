@@ -26,11 +26,20 @@ export default function ChatHistory({
   onClearHistory,
   onDeleteConversation,
   onRenameConversation,
+  showSidebarSearch = false,
+  isSidebarSearchOpen = false,
+  sidebarSearch = '',
+  onSidebarSearchChange,
 }) {
-  const [search, setSearch] = useState('');
+  const [localSearch, setLocalSearch] = useState('');
   const [openMenuId, setOpenMenuId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState('');
+  const search = showSidebarSearch ? sidebarSearch : localSearch;
+  const setSearch = showSidebarSearch
+    ? onSidebarSearchChange
+    : setLocalSearch;
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const lastWeek = new Date(today);
@@ -61,19 +70,25 @@ export default function ChatHistory({
         getHistoryGroup(conversation.updatedAt, today, lastWeek) === title,
     ),
   }));
-
   return (
     <section className="scout-history" aria-label="Chat history">
-      <label className="scout-history-search">
-        <Icon name="search" size={16} />
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search conversations"
-          aria-label="Search conversations"
-        />
-      </label>
+      {showSidebarSearch && (
+        <h2 className="scout-expanded-sidebar-title">Recents</h2>
+      )}
+
+      {(!showSidebarSearch || isSidebarSearchOpen) && (
+        <label className="scout-history-search">
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search conversations"
+            aria-label="Search conversations"
+            autoFocus={showSidebarSearch && isSidebarSearchOpen}
+          />
+        </label>
+      )}
 
       {filteredConversations.length === 0 ? (
         <p className="scout-history-empty">
@@ -171,17 +186,10 @@ export default function ChatHistory({
                               <Icon name="more" size={18} />
                             </button>
                             {openMenuId === conversation.id && (
-                              <div className="scout-history-menu" role="menu">
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    onSelectConversation(conversation);
-                                  }}
-                                >
-                                  Continue conversation
-                                </button>
+                              <div
+                                className="scout-history-menu"
+                                role="menu"
+                              >
                                 <button
                                   type="button"
                                   role="menuitem"

@@ -8,9 +8,9 @@ from __future__ import annotations
 import threading
 from sentence_transformers import SentenceTransformer
 
-from config import settings
-from interfaces import BaseEmbedder
-from logger_config import get_logger
+from app.config import settings
+from app.llm.base import BaseEmbedder
+from app.core.logger import get_logger
 
 logger = get_logger(__name__)
 

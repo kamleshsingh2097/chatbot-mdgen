@@ -2,15 +2,27 @@
 Centralized configuration loader reading from .env.
 Every module imports settings from here instead of calling os.getenv() directly.
 """
- 
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent
+# backend/ (this file lives in backend/app/). The .env file and runtime data live here.
+BASE_DIR = Path(__file__).resolve().parents[1]
+# Project root: backend/, frontend/ and docusaurus/ are siblings inside it.
+PROJECT_ROOT = BASE_DIR.parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
+
+
+def _path_setting(env_name: str, default: Path) -> Path:
+    """Folder from .env. Relative values (./data, ../docusaurus) are relative to backend/, not to where you run the command."""
+    raw = os.getenv(env_name, "").strip()
+    if not raw:
+        return default.resolve()
+    path = Path(raw)
+    return (path if path.is_absolute() else BASE_DIR / path).resolve()
 
 ALLOWED_PORTALS: tuple[str, ...] = ("client", "public", "admin")
 
@@ -64,10 +76,10 @@ class Settings:
     MAX_SEARCH_ATTEMPTS: int = max(1, int(os.getenv("MAX_SEARCH_ATTEMPTS", "3")))
 
     # Paths
-    DOCUSAURUS_DIR: Path = Path(os.getenv("DOCUSAURUS_DIR", str(BASE_DIR / "docusaurus"))).resolve()
-    INDEXES_DIR: Path = Path(os.getenv("INDEXES_DIR", str(BASE_DIR / "data" / "indexes"))).resolve()
-    SESSIONS_DIR: Path = Path(os.getenv("SESSIONS_DIR", str(BASE_DIR / "data" / "sessions"))).resolve()
-    LOGS_DIR: Path = Path(os.getenv("LOGS_DIR", str(BASE_DIR / "logs"))).resolve()
+    DOCUSAURUS_DIR: Path = _path_setting("DOCUSAURUS_DIR", PROJECT_ROOT / "docusaurus")
+    INDEXES_DIR: Path = _path_setting("INDEXES_DIR", BASE_DIR / "data" / "indexes")
+    SESSIONS_DIR: Path = _path_setting("SESSIONS_DIR", BASE_DIR / "data" / "sessions")
+    LOGS_DIR: Path = _path_setting("LOGS_DIR", BASE_DIR / "logs")
     AUTO_SYNC: bool = os.getenv("AUTO_SYNC", "true").strip().lower() in ("1", "true", "yes")
 
     # Strict per-portal keys

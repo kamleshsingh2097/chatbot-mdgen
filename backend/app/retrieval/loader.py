@@ -15,8 +15,8 @@ from pathlib import Path
 from urllib.parse import unquote
 import yaml
 
-from logger_config import get_logger
-from url_mapper import build_docusaurus_url
+from app.core.logger import get_logger
+from app.retrieval.urls import build_docusaurus_url
 
 logger = get_logger(__name__)
 
@@ -265,7 +265,7 @@ def resolve_portal_folder(docs_root: Path, portal: str) -> str:
     Folder (under docs/) that holds a portal's docs: the configured name, e.g.
     govcon360-system-documentation, or the older docs/<portal>/ layout if that is what exists.
     """
-    from config import settings
+    from app.config import settings
 
     configured = settings.PORTAL_DOC_FOLDERS.get(portal, portal)
     if (Path(docs_root) / configured).is_dir():
