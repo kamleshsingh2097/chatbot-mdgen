@@ -22,3 +22,5 @@ logs/
 frontend/node_modules/
 frontend/dist/
 docusaurus/
+
+#python ingest.py --portal all
