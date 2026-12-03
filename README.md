@@ -100,7 +100,6 @@ chatbot-mdgen/
 │   │   ├── chat/                 # Context budget, sessions, starter questions, small talk
 │   │   └── core/                 # Auth, PII masking, rate limiter, logger
 │   ├── ingest.py                 # CLI for manual/incremental indexing
-│   ├── tests/                    # pytest suite
 │   ├── requirements.txt
 │   └── .env.example
 ├── frontend/                     # React 19 + Vite chat widget
@@ -126,9 +125,9 @@ Single source of truth for every setting. Reads `backend/.env` once and exposes 
 
 ### `schemas.py`
 Pydantic v2 data contracts:
-* **`ChatRequest`**: `question`, `portal_id`, optional `history` and `session_id`. A `field_validator` trims whitespace, rejects empty input and enforces a **300-word** limit. A second validator caps `history` at `MAX_HISTORY_TURNS * 2` messages. `session_id` must match `^[A-Za-z0-9_-]{6,64}$`.
+* **`ChatRequest`**: `question`, `portal_id`, optional `history`, `session_id` and `replace_turn_id`. A `field_validator` trims whitespace, rejects empty input and enforces a **300-word** limit. A second validator caps `history` at `MAX_HISTORY_TURNS * 2` messages. `session_id` must match `^[A-Za-z0-9_-]{6,64}$`.
 * **`RetrievedSource`**: provenance per citation (`document`, `chunk_index`, `title`, `section`, `url`, `snippet`, `distance`, `bm25_score`, `rrf_score`, `retrieved_by`).
-* **`ChatResponse`**: `answer`, `sources`, `mode` (`rag` / `direct` / `refusal`), token `usage`, `session_id`, `attempts_used`, `model`, `pii_redacted`.
+* **`ChatResponse`**: `answer`, `sources`, `mode` (`rag` / `direct` / `refusal`), token `usage`, `session_id`, `turn_id`, `attempts_used`, `model`, `pii_redacted`.
 * **`SessionListItem` / `SessionDetail` / `TurnRecord` / `TokenUsage`**: models for the session endpoints.
 
 ### `retrieval/loader.py`
@@ -201,6 +200,8 @@ A floating chat widget built with React 19, Vite and `react-markdown` (+ GFM):
 * Streams server-sent events from `/api/v1/chat/stream` and shows live status ("Searching documentation...", retry notices).
 * Renders answers as Markdown with clickable source chips (built from `VITE_DOCS_BASE_URL` + the citation URL).
 * Chat history panel; each conversation's id doubles as the backend `session_id`.
+* **Stop button**: replaces Send while an answer loads. It aborts the request; the backend notices the dropped connection, cancels the Gemini call and saves nothing. The unanswered question leaves the history and its text returns to the input box.
+* **Edit last question**: a pencil icon on the newest question. The request carries `replace_turn_id` (the `turn_id` returned with that answer). The server rebuilds the context from the chat as it was before that turn (messages, token total and exact-value state), answers, and only then swaps the old turn for the new one in a single write. A stale `turn_id`, a missing session, or a turn already folded into the summary returns `409`, and the original question and answer stay as they were. Chats saved before this feature have no `turn_id` and cannot be edited.
 * Starter questions loaded from `/api/v1/suggestions`, with built-in fallbacks from `portals.js`.
 * In development, Vite proxies `/api` to `http://localhost:8000`, so no CORS setup is needed.
 
@@ -404,14 +405,6 @@ npm run dev
 ```
 
 Other scripts: `npm run build` (production bundle), `npm run preview`, `npm run lint`.
-
-### Tests
-```bash
-cd backend
-pytest tests
-```
-
-Covers the docs loader, source/citation handling and the context manager.
 
 ---
 

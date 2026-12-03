@@ -5,7 +5,7 @@ Pydantic v2 request and response schemas for the multi-portal chatbot API.
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import settings
 
@@ -35,6 +35,14 @@ class ChatRequest(BaseModel):
         pattern=SESSION_ID_PATTERN,
         description="Optional chat session id. When set, the turn is saved to that session.",
     )
+    replace_turn_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Edit mode: id of the saved turn this question replaces. It must be the LAST turn of "
+            "session_id. The old turn is only removed once the new answer is ready."
+        ),
+    )
 
     @field_validator("question")
     @classmethod
@@ -48,6 +56,12 @@ class ChatRequest(BaseModel):
                 f"Question exceeds the 300-word limit (currently {word_count} words)."
             )
         return trimmed
+
+    @model_validator(mode="after")
+    def replace_needs_session(self) -> "ChatRequest":
+        if self.replace_turn_id is not None and not self.session_id:
+            raise ValueError("replace_turn_id requires session_id.")
+        return self
 
     @field_validator("history")
     @classmethod
@@ -95,6 +109,7 @@ class ChatResponse(BaseModel):
     mode: Literal["rag", "direct", "refusal"]
     usage: TokenUsage = Field(default_factory=TokenUsage)
     session_id: str | None = None
+    turn_id: int | None = None  # id of the saved turn; the client sends it back to edit that turn
     attempts_used: int = 1
     model: str = ""
     pii_redacted: list[str] = Field(default_factory=list)

@@ -9,6 +9,7 @@ Only PII-masked text is ever stored here.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import threading
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from app.chat.utils import build_rolling_chat_summary
-from app.chat.context import messages_from_turns, new_message
+from app.chat.context import ensure_messages, messages_from_turns, new_message, update_state
 from app.config import ALLOWED_PORTALS, settings
 from app.core.logger import get_logger
 
@@ -29,6 +30,76 @@ TITLE_MAX_CHARS = 40
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class TurnReplaceError(Exception):
+    """The newest turn cannot be replaced (session is gone, changed elsewhere, or already summarised)."""
+
+
+def _make_title(question: Any) -> str:
+    title = " ".join(str(question or "").split())
+    if len(title) > TITLE_MAX_CHARS:
+        title = title[: TITLE_MAX_CHARS - 3] + "..."
+    return title or "New chat"
+
+
+def _last_turn_message_count(messages: list[dict[str, Any]]) -> int:
+    """How many trailing messages belong to the newest turn (its answer, then its question)."""
+    count = 1 if messages and messages[-1].get("role") == "assistant" else 0
+    if len(messages) > count and messages[-(count + 1)].get("role") == "user":
+        count += 1
+    return count
+
+
+def last_turn_replace_error(session: dict[str, Any] | None, expected_turn_id: int) -> str | None:
+    """Why the newest turn cannot be replaced, or None when it is safe to do so."""
+    turns = (session or {}).get("turns") or []
+    if not turns:
+        return (
+            "This conversation is no longer saved on the server, so the question can't be edited. "
+            "Please ask it again as a new message."
+        )
+    if turns[-1].get("turn_id") != expected_turn_id:
+        return (
+            "This conversation has changed since that answer was shown (maybe in another tab). "
+            "Reload the chat and try again."
+        )
+    messages = ensure_messages(session)
+    count = _last_turn_message_count(messages)
+    if count and int(session.get("summarized_up_to", 0) or 0) >= int(messages[-count]["id"]):
+        return "This message is already part of the conversation summary and can no longer be edited."
+    return None
+
+
+def drop_last_turn(session: dict[str, Any]) -> None:
+    """
+    Remove the newest turn from `session` IN PLACE and undo what it added: its two messages, its tokens
+    and the exact values (ids, dates, amounts) taken from its question. The rolling summary is untouched:
+    last_turn_replace_error() has already confirmed it does not contain this turn.
+    """
+    messages = list(ensure_messages(session))  # legacy sessions are built from the turns BEFORE the pop
+    removed = session["turns"].pop()
+    count = _last_turn_message_count(messages)
+    if count:
+        del messages[-count:]
+    session["messages"] = messages
+
+    removed_tokens = int((removed.get("usage") or {}).get("total_tokens", 0) or 0)
+    session["total_tokens"] = max(0, int(session.get("total_tokens", 0) or 0) - removed_tokens)
+
+    # Replaying the remaining questions gives exactly the state they produced the first time
+    state: dict[str, Any] = {}
+    for message in messages:
+        if message.get("role") == "user":
+            state = update_state(state, message.get("content", ""))
+    session["state"] = state
+
+
+def session_before_last_turn(session: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the session as it was before its newest turn. Nothing is saved."""
+    trimmed = copy.deepcopy(session)
+    drop_last_turn(trimmed)
+    return trimmed
 
 
 class SessionStore:
@@ -102,55 +173,99 @@ class SessionStore:
         """
         with self._lock:
             data = self._read()
-            sessions = data.setdefault(portal_id, {})
-            session = sessions.get(session_id)
-            now = _now()
-
-            if session is None:
-                title = " ".join(str(turn.get("question", "")).split())
-                if len(title) > TITLE_MAX_CHARS:
-                    title = title[: TITLE_MAX_CHARS - 3] + "..."
-                session = {
-                    "session_id": session_id,
-                    "portal_id": portal_id,
-                    "title": title or "New chat",
-                    "chat_summary": "",
-                    "total_tokens": 0,
-                    "created_at": now,
-                    "updated_at": now,
-                    "turns": [],
-                }
-                sessions[session_id] = session
-
-            # Sessions saved before token budgets existed get their message list built once, here
-            if "messages" not in session:
-                session["messages"] = messages_from_turns(session["turns"])
-            session.setdefault("summary", "")
-            session.setdefault("summary_tokens", 0)
-            session.setdefault("summarized_up_to", 0)
-            session.setdefault("state", {})
-
-            turn = dict(turn)
-            turn["turn_id"] = len(session["turns"]) + 1
-            turn["timestamp"] = now
-            session["turns"].append(turn)
-
-            next_id = (session["messages"][-1]["id"] if session["messages"] else 0) + 1
-            session["messages"].append(
-                new_message(next_id, "user", str(turn.get("question", "")), user_tokens, now, estimated)
+            session = self._add_turn(
+                data, portal_id, session_id, turn, user_tokens, assistant_tokens, state, estimated
             )
-            session["messages"].append(
-                new_message(next_id + 1, "assistant", str(turn.get("answer", "")), assistant_tokens, now, estimated)
-            )
-            if state is not None:
-                session["state"] = state
-
-            session["total_tokens"] += int(turn.get("usage", {}).get("total_tokens", 0) or 0)
-            session["updated_at"] = now
-            session["chat_summary"] = build_rolling_chat_summary(session["turns"])
-
             self._write(data)
             return session
+
+    def replace_last_turn(
+        self,
+        portal_id: str,
+        session_id: str,
+        expected_turn_id: int,
+        turn: dict[str, Any],
+        user_tokens: int = 0,
+        assistant_tokens: int = 0,
+        state: dict[str, Any] | None = None,
+        estimated: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Swap the newest turn for a new one (used when the user edits their last question). The old turn is
+        removed and the new one saved in ONE write, so a crash or a cancelled request never loses both.
+        Raises TurnReplaceError when the newest turn is not the one the client expects.
+        """
+        with self._lock:
+            data = self._read()
+            session = data.get(portal_id, {}).get(session_id)
+            reason = last_turn_replace_error(session, expected_turn_id)
+            if reason:
+                raise TurnReplaceError(reason)
+            drop_last_turn(session)
+            if not session["turns"]:  # the first question of the chat was edited: the title follows it
+                session["title"] = _make_title(turn.get("question"))
+            saved = self._add_turn(
+                data, portal_id, session_id, turn, user_tokens, assistant_tokens, state, estimated
+            )
+            self._write(data)
+            return saved
+
+    def _add_turn(
+        self,
+        data: dict[str, dict[str, Any]],
+        portal_id: str,
+        session_id: str,
+        turn: dict[str, Any],
+        user_tokens: int,
+        assistant_tokens: int,
+        state: dict[str, Any] | None,
+        estimated: bool,
+    ) -> dict[str, Any]:
+        """Add a turn to the in-memory data. The caller holds the lock and writes the file."""
+        sessions = data.setdefault(portal_id, {})
+        session = sessions.get(session_id)
+        now = _now()
+
+        if session is None:
+            session = {
+                "session_id": session_id,
+                "portal_id": portal_id,
+                "title": _make_title(turn.get("question")),
+                "chat_summary": "",
+                "total_tokens": 0,
+                "created_at": now,
+                "updated_at": now,
+                "turns": [],
+            }
+            sessions[session_id] = session
+
+        # Sessions saved before token budgets existed get their message list built once, here
+        if "messages" not in session:
+            session["messages"] = messages_from_turns(session["turns"])
+        session.setdefault("summary", "")
+        session.setdefault("summary_tokens", 0)
+        session.setdefault("summarized_up_to", 0)
+        session.setdefault("state", {})
+
+        turn = dict(turn)
+        turn["turn_id"] = len(session["turns"]) + 1
+        turn["timestamp"] = now
+        session["turns"].append(turn)
+
+        next_id = (session["messages"][-1]["id"] if session["messages"] else 0) + 1
+        session["messages"].append(
+            new_message(next_id, "user", str(turn.get("question", "")), user_tokens, now, estimated)
+        )
+        session["messages"].append(
+            new_message(next_id + 1, "assistant", str(turn.get("answer", "")), assistant_tokens, now, estimated)
+        )
+        if state is not None:
+            session["state"] = state
+
+        session["total_tokens"] += int(turn.get("usage", {}).get("total_tokens", 0) or 0)
+        session["updated_at"] = now
+        session["chat_summary"] = build_rolling_chat_summary(session["turns"])
+        return session
 
     def set_summary(
         self, portal_id: str, session_id: str, summary: str, summary_tokens: int, upto_message_id: int

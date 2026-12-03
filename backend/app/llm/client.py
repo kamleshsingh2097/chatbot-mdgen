@@ -40,7 +40,7 @@ def build_portal_instructions(portal_id: str) -> str:
 You are the dedicated documentation assistant for the **{portal_id.upper()}** portal ONLY.
 
 1. ROUTING:
-- Respond to simple greetings and small talk directly without calling tools.
+- Plain greetings and thanks are answered by the system before they reach you, so every message you receive is a documentation question, even if it is short or misspelled. Always call a tool first. Never reply with a greeting.
 - If the user's question relies on prior chat history (e.g., "it", "they", "that screen"), first call `reformulate_question_from_history`, then call `search_knowledge_base`.
 - If the question is already standalone, call `search_knowledge_base` directly.
 - Preserve exact technical terms (API paths, button labels, field names, error codes) in your search query.
@@ -403,7 +403,7 @@ class GeminiLLMClient(BaseLLMClient):
             ]
         )
 
-    async def _chat_with_tools(self, model, contents, config, tools, on_status=None):
+    async def _chat_with_tools(self, model, contents, config, tools, on_status=None, first_round_config=None):
         usage = TokenUsage()
         response = None
 
@@ -411,7 +411,7 @@ class GeminiLLMClient(BaseLLMClient):
             response = await self.client.aio.models.generate_content(
                 model=model,
                 contents=contents,
-                config=config,
+                config=first_round_config if (round_num == 0 and first_round_config) else config,
             )
             meta = getattr(response, "usage_metadata", None)
             if meta is not None:
@@ -472,16 +472,29 @@ class GeminiLLMClient(BaseLLMClient):
             search_tool = make_search_tool(retriever, tracker, last_topic, on_status)
             tools = {fn.__name__: fn for fn in (reformulate_tool, search_tool)}
 
-            config = types.GenerateContentConfig(
-                system_instruction=build_portal_instructions(portal_id),
-                tools=[self._build_tool_declaration(reformulate_tool, search_tool)],
-                max_output_tokens=self.max_output_tokens,
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            )
+            def build_config(force_tool: bool) -> types.GenerateContentConfig:
+                return types.GenerateContentConfig(
+                    system_instruction=build_portal_instructions(portal_id),
+                    tools=[self._build_tool_declaration(reformulate_tool, search_tool)],
+                    max_output_tokens=self.max_output_tokens,
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    # Forcing a tool call on the FIRST step means a real question can never be answered
+                    # with a made-up greeting. Real greetings never get here (small_talk_reply handles them).
+                    tool_config=(
+                        types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="ANY"))
+                        if force_tool
+                        else None
+                    ),
+                )
+
+            config = build_config(force_tool=False)  # later steps: the model is free to write the final answer
+            first_round_config = build_config(force_tool=True)
             contents = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
 
             try:
-                response, usage = await self._chat_with_tools(model, contents, config, tools, on_status)
+                response, usage = await self._chat_with_tools(
+                    model, contents, config, tools, on_status, first_round_config=first_round_config
+                )
                 used_model = model
                 break
             except Exception as exc:  # API errors, timeouts, network failures

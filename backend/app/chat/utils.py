@@ -56,6 +56,7 @@ _GREETINGS = {
     "hi", "hello", "hey", "hola", "namaste", "good morning", "good afternoon",
     "good evening", "hi there", "hello there", "hey there", "how are you",
     "whats up", "what s up", "how are you doing",
+    "yo", "sup", "hii", "hiii", "heyy", "heya", "helo", "hlo", "hellooo", "howdy", "greetings",
 }
 _GREETING_PREFIXES = ("hi ", "hello ", "hey ")
 _GREETING_FILLER = {"", "there", "bot", "assistant", "team"}

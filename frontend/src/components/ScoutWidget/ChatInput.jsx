@@ -6,6 +6,7 @@ export default function ChatInput({
   isLoading,
   onChange,
   onSendMessage,
+  onStop,
 }) {
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -31,13 +32,25 @@ export default function ChatInput({
           placeholder="Ask about the docs..."
           aria-label="Ask Scout about the docs"
         />
-        <button
-          type="submit"
-          disabled={!value.trim() || isLoading}
-          aria-label="Send message"
-        >
-          <Icon name="send" size={18} />
-        </button>
+        {isLoading ? (
+          <button
+            type="button"
+            className="scout-stop-button"
+            onClick={onStop}
+            aria-label="Stop generating"
+            title="Stop"
+          >
+            <Icon name="stop" size={14} />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!value.trim()}
+            aria-label="Send message"
+          >
+            <Icon name="send" size={18} />
+          </button>
+        )}
       </form>
 
       <p>Scout can make mistakes. Verify answers in the linked pages.</p>

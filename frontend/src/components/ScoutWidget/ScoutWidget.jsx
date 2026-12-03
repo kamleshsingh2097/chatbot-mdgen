@@ -53,6 +53,7 @@ export default function ScoutWidget() {
   const [deleteTarget, setDeleteTarget] = useState(null);
 
   const [status, setStatus] = useState('');
+  const [notice, setNotice] = useState('');
   const [portalInfo, setPortalInfo] = useState(PORTAL);
 
   const scrollRef = useRef(null);
@@ -102,7 +103,8 @@ export default function ScoutWidget() {
     });
   }, [isOpen]);
 
-  const handleSendMessage = async (rawText) => {
+  // Sends a question. With replaceLast, the newest question and its answer are swapped for this one (edit).
+  const submitQuestion = async (rawText, replaceLast = false) => {
     const question = rawText.trim();
 
     if (
@@ -114,11 +116,28 @@ export default function ScoutWidget() {
       return;
     }
 
+    // Edit mode only ever applies to the newest question/answer pair
+    let baseMessages = messages;
+    let previousMessages = null;
+    let replaceTurnId;
+    if (replaceLast) {
+      const [lastUser, lastAnswer] = messages.slice(-2);
+      if (lastUser?.role !== 'user' || lastAnswer?.role !== 'assistant') return;
+      if (!lastAnswer.turnId && !lastAnswer.isError) return;
+      replaceTurnId = lastAnswer.turnId || undefined; // a failed answer was never saved, so nothing to replace
+      previousMessages = messages;
+      baseMessages = messages.slice(0, -2);
+    }
+
     const conversationId =
       activeConversationId ||
       `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const previousConversation = conversations.find(
+      (conversation) => conversation.id === conversationId,
+    );
     const timestamp = new Date().toISOString();
     setShowSuggestions(false);
+    setNotice('');
 
     const userMessage = {
       id: Date.now(),
@@ -126,11 +145,11 @@ export default function ScoutWidget() {
       content: question,
       createdAt: timestamp,
     };
-    const nextMessages = [...messages, userMessage];
+    const nextMessages = [...baseMessages, userMessage];
 
     setActiveConversationId(conversationId);
     setMessages(nextMessages);
-    setInput('');
+    if (!replaceLast) setInput(''); // an edit must not wipe what is being typed in the main box
     setIsLoading(true);
     setStatus('Searching documentation…');
     setConversations((current) => {
@@ -143,10 +162,16 @@ export default function ScoutWidget() {
           conversation.id === conversationId
             ? {
                 ...conversation,
-                messages: [
-                  ...conversation.messages,
-                  nextMessages[nextMessages.length - 1],
-                ],
+                // editing the very first question: the title follows it (unless it was renamed)
+                title:
+                  replaceLast &&
+                  baseMessages.length === 0 &&
+                  conversation.title === previousMessages[0]?.content
+                    ? question
+                    : conversation.title,
+                messages: replaceLast
+                  ? nextMessages
+                  : [...conversation.messages, userMessage],
                 updatedAt: timestamp,
               }
             : conversation,
@@ -165,6 +190,53 @@ export default function ScoutWidget() {
       ];
     });
 
+    // Stop (or a failed edit) must leave the chat exactly as the server has it.
+    // Edit: put the original question and answer back. New question: drop it from the history and
+    // give its text back to the input box so nothing the user typed is lost.
+    const restorePrevious = () => {
+      setMessages(previousMessages);
+      setConversations((current) =>
+        current.map((conversation) =>
+          conversation.id === conversationId
+            ? {
+                ...conversation,
+                title: previousConversation?.title ?? conversation.title,
+                messages: previousMessages,
+                updatedAt: previousConversation?.updatedAt ?? conversation.updatedAt,
+              }
+            : conversation,
+        ),
+      );
+    };
+    const dropUnansweredQuestion = () => {
+      setMessages((current) =>
+        current.filter((message) => message.id !== userMessage.id),
+      );
+      setConversations((current) =>
+        current.flatMap((conversation) => {
+          if (conversation.id !== conversationId) return [conversation];
+          const remaining = conversation.messages.filter(
+            (message) => message.id !== userMessage.id,
+          );
+          if (remaining.length === 0) return [];
+          return [
+            {
+              ...conversation,
+              messages: remaining,
+              updatedAt: previousConversation?.updatedAt ?? conversation.updatedAt,
+            },
+          ];
+        }),
+      );
+      if (baseMessages.length === 0) {
+        setActiveConversationId((current) =>
+          current === conversationId ? null : current,
+        );
+        setShowSuggestions(true);
+      }
+      setInput((current) => current || question);
+    };
+
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -172,6 +244,7 @@ export default function ScoutWidget() {
       const result = await askScout({
         message: question,
         sessionId: conversationId, // the backend keeps the conversation context under this id
+        replaceTurnId,
         signal: controller.signal,
         onStatus: setStatus,
       });
@@ -186,6 +259,7 @@ export default function ScoutWidget() {
         usage: result.usage,
         model: result.model,
         attemptsUsed: result.attemptsUsed,
+        turnId: result.turnId, // lets the user edit the question that led to this answer
         createdAt: new Date().toISOString(),
       };
 
@@ -213,7 +287,23 @@ export default function ScoutWidget() {
         ),
       );
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError') {
+        // Stopped by the user: the server cancelled the request and saved nothing
+        if (replaceLast) restorePrevious();
+        else dropUnansweredQuestion();
+        return;
+      }
+      if (replaceLast) {
+        // The old turn is still the saved one on the server, so show it again and explain what went wrong
+        restorePrevious();
+        setNotice(
+          error instanceof TypeError
+            ? "Can't reach the documentation server. Your question was not changed."
+            : error.message ||
+                'Sorry, your question could not be updated. Please try again.',
+        );
+        return;
+      }
       const errorMessage = {
         id: Date.now() + 1,
         role: 'assistant',
@@ -243,7 +333,12 @@ export default function ScoutWidget() {
     }
   };
 
+  const handleSendMessage = (text) => submitQuestion(text, false);
+  const handleEditLastMessage = (text) => submitQuestion(text, true);
+  const handleStop = () => abortRef.current?.abort();
+
   const resetChat = () => {
+    setNotice('');
     setMessages([]);
     setActiveConversationId(null);
     setIsHistoryOpen(false);
@@ -293,6 +388,7 @@ export default function ScoutWidget() {
   };
 
   const openConversation = (conversation) => {
+    setNotice('');
     setMessages(conversation.messages);
     setActiveConversationId(conversation.id);
     setIsHistoryOpen(false);
@@ -517,6 +613,8 @@ export default function ScoutWidget() {
                 }
                 onCopy={copyText}
                 onSendMessage={handleSendMessage}
+                onEditLastMessage={handleEditLastMessage}
+                notice={notice}
                 showSuggestions={showSuggestions}
                 portalInfo={portalInfo}
                 status={status}
@@ -551,6 +649,7 @@ export default function ScoutWidget() {
               isLoading={isLoading}
               onChange={setInput}
               onSendMessage={handleSendMessage}
+              onStop={handleStop}
             />
           )}
         </section>

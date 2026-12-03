@@ -1705,3 +1705,157 @@
   color: #6b7790;
   font-size: 10px;
 }
+/* =========================================
+   STOP BUTTON & EDIT LAST QUESTION
+========================================= */
+
+/* Stop replaces Send while an answer is loading */
+
+.scout-input-wrap button.scout-stop-button {
+  background: #20253a;
+}
+
+/* Edit icon beside the newest question */
+
+.scout-user-row {
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.scout-edit-button {
+  width: 22px;
+  height: 22px;
+  margin-top: 5px;
+  padding: 0;
+
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #69758a;
+
+  display: grid;
+  place-items: center;
+  line-height: 0;
+
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.scout-user-row:hover .scout-edit-button,
+.scout-edit-button:focus-visible {
+  opacity: 1;
+}
+
+.scout-edit-button:hover {
+  background: #e8eefc;
+  color: #3164e9;
+}
+
+/* No hover on touch screens, so keep the icon visible there */
+
+@media (hover: none) {
+  .scout-edit-button {
+    opacity: 1;
+  }
+}
+
+/* Edit box that replaces the question bubble */
+
+.scout-edit-box {
+  width: 100%;
+  max-width: 92%;
+  padding: 8px;
+  box-sizing: border-box;
+
+  border: 1px solid #7da2ff;
+  border-radius: 12px;
+  background: #f1f6ff;
+}
+
+.scout-edit-box:focus-within {
+  box-shadow: 0 0 0 3px #3164e91a;
+}
+
+.scout-edit-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+
+  border: 0;
+  outline: 0;
+  resize: none;
+
+  background: transparent;
+  color: #20253a;
+
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.scout-edit-actions {
+  margin-top: 6px;
+
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.scout-edit-actions button {
+  padding: 4px 10px;
+
+  border: 1px solid #c9d6ee;
+  border-radius: 7px;
+  background: #fff;
+  color: #20253a;
+
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.scout-edit-actions button.scout-edit-save {
+  border-color: #3164e9;
+  background: #3164e9;
+  color: #fff;
+}
+
+.scout-edit-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Message shown when an edit could not be applied */
+
+.scout-notice {
+  padding: 8px 10px;
+
+  border: 1px solid #f1c0c0;
+  border-radius: 8px;
+  background: #fff4f4;
+  color: #8a1f1f;
+
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.scout-panel-expanded .scout-edit-box textarea,
+.scout-panel-expanded .scout-notice {
+  font-size: 12px;
+}
+
+.scout-panel-expanded .scout-edit-actions button {
+  font-size: 11px;
+}
+
+@media (max-width: 600px) {
+  .scout-edit-box textarea,
+  .scout-notice {
+    font-size: 13px;
+  }
+
+  .scout-edit-actions button {
+    font-size: 12px;
+  }
+}

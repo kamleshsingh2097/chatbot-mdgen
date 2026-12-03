@@ -10,7 +10,7 @@ import re
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -42,7 +42,12 @@ from app.schemas import (
 from app.core.pii import mask_history, mask_pii
 from app.core.rate_limiter import enforce_rate_limit
 from app.core.security import verify_portal_access, verify_sync_key
-from app.chat.sessions import SessionStore
+from app.chat.sessions import (
+    SessionStore,
+    TurnReplaceError,
+    last_turn_replace_error,
+    session_before_last_turn,
+)
 from app.retrieval.store import PortalRegistry
 from app.chat.suggestions import SuggestionService
 
@@ -156,6 +161,14 @@ async def run_chat(
     session = (
         session_store.get(verified_portal, request.session_id) if request.session_id else None
     )
+    replacing = request.replace_turn_id is not None
+    if replacing:
+        # Editing the last question: fail fast (before any tokens are spent) if that turn can't be replaced,
+        # then work from the conversation as it was BEFORE that turn. Nothing is deleted until the new answer is saved.
+        reason = last_turn_replace_error(session, request.replace_turn_id)
+        if reason:
+            raise HTTPException(status_code=409, detail=reason)
+        session = session_before_last_turn(session)
     messages = ensure_messages(session)
     if not messages and request.history:  # stateless client that sends its own history
         messages = messages_from_history(
@@ -229,28 +242,33 @@ async def run_chat(
 
     # 7. Persist the (masked) turn. Every message keeps its token_count so nothing is recounted later.
     if request.session_id:
+        turn_record = {
+            "question": response.question,
+            "answer": response.answer,
+            "mode": response.mode,
+            "sources": [
+                src.model_dump(include={"document", "chunk_index", "title", "section", "url", "label", "sections"})
+                for src in response.sources
+            ],
+            "usage": response.usage.model_dump(),
+            "model": response.model,
+            "attempts_used": response.attempts_used,
+            "pii_redacted": redacted_types,
+        }
+        save_args = dict(
+            user_tokens=user_tokens,
+            assistant_tokens=assistant_tokens,
+            state=state,
+            estimated=estimated_counts,
+        )
         try:
-            saved = session_store.append_turn(
-                verified_portal,
-                request.session_id,
-                {
-                    "question": response.question,
-                    "answer": response.answer,
-                    "mode": response.mode,
-                    "sources": [
-                        src.model_dump(include={"document", "chunk_index", "title", "section", "url", "label", "sections"})
-                        for src in response.sources
-                    ],
-                    "usage": response.usage.model_dump(),
-                    "model": response.model,
-                    "attempts_used": response.attempts_used,
-                    "pii_redacted": redacted_types,
-                },
-                user_tokens=user_tokens,
-                assistant_tokens=assistant_tokens,
-                state=state,
-                estimated=estimated_counts,
-            )
+            if replacing:
+                saved = session_store.replace_last_turn(
+                    verified_portal, request.session_id, request.replace_turn_id, turn_record, **save_args
+                )
+            else:
+                saved = session_store.append_turn(verified_portal, request.session_id, turn_record, **save_args)
+            response.turn_id = saved["turns"][-1]["turn_id"]
             # 8. Fold messages that fell out of the budget into the summary, in the background
             if build_context(
                 messages=ensure_messages(saved),
@@ -262,6 +280,8 @@ async def run_chat(
                 question_tokens=0,
             ).needs_summary:
                 summarizer.schedule(verified_portal, request.session_id)
+        except TurnReplaceError as exc:  # the conversation changed while the answer was being written
+            raise HTTPException(status_code=409, detail=str(exc))
         except Exception:
             logger.exception("Could not save session %s", request.session_id)
 
@@ -311,6 +331,7 @@ def _sse(payload: dict[str, Any]) -> str:
 @app.post("/api/v1/chat/stream", dependencies=[Depends(enforce_rate_limit)])
 async def chat_stream(
     request: ChatRequest,
+    raw_request: Request,
     x_portal_key: str | None = Header(default=None, alias="X-Portal-Key"),
 ):
     """Same as /chat, but streams progress as server-sent events: status... answer, done."""
@@ -323,6 +344,11 @@ async def chat_stream(
         try:
             yield _sse({"type": "status", "message": "Searching documentation..."})
             while not task.done() or not queue.empty():
+                # Stop button / closed tab: quit now so the finally block cancels the model call.
+                # (Without this check the drop is only noticed on the next write, after the tokens are spent.)
+                if await raw_request.is_disconnected():
+                    logger.info("Client disconnected; cancelling the running chat request")
+                    return
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=0.2)
                     yield _sse({"type": "status", "message": message})
@@ -339,7 +365,7 @@ async def chat_stream(
                 yield _sse({"type": "error", "message": "The documentation assistant is temporarily unavailable. Please try again shortly."})
             yield _sse({"type": "done"})
         finally:
-            if not task.done():  # client disconnected mid-answer
+            if not task.done():  # client disconnected mid-answer: nothing is saved, the model call is cancelled
                 task.cancel()
 
     return StreamingResponse(

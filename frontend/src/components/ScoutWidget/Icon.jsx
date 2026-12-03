@@ -82,6 +82,7 @@ const ICON_PATHS = {
       <path d="m7 14 5 7a3 3 0 0 0 2-3v-4h5a2 2 0 0 0 2-2l-1-7a2 2 0 0 0-2-2H7" />
     </>
   ),
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />,
   arrow: <path d="M5 12h14M12 5l7 7-7 7" />,
   external: (
     <>

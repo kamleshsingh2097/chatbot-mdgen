@@ -67,6 +67,7 @@ function toMessage(a) {
     usage: a.usage || {},
     model: a.model,
     attemptsUsed: a.attempts_used,
+    turnId: a.turn_id ?? null, // saved turn number on the server; needed to edit this answer's question later
   };
 }
 
@@ -74,14 +75,20 @@ function toMessage(a) {
  * Ask the docs assistant. Streams progress via onStatus(message), then resolves with the answer.
  * The backend keeps the conversation context for the session id, so only the question is sent.
  * The widget uses each conversation's id as the backend session id.
+ * Pass replaceTurnId to edit the last question: the server swaps that turn for this new one.
  */
-export async function askScout({ message, sessionId, signal, onStatus = () => {} }) {
+export async function askScout({ message, sessionId, replaceTurnId, signal, onStatus = () => {} }) {
   requireKey();
 
   const res = await fetch(`${API_BASE}/api/v1/chat/stream`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ question: message, portal_id: PORTAL_ID, session_id: sessionId }),
+    body: JSON.stringify({
+      question: message,
+      portal_id: PORTAL_ID,
+      session_id: sessionId,
+      ...(replaceTurnId ? { replace_turn_id: replaceTurnId } : {}),
+    }),
     signal,
   });
   if (!res.ok) throw await toApiError(res);
