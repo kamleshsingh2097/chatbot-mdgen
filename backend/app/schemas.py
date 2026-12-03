@@ -58,6 +58,12 @@ class ChatRequest(BaseModel):
         return turns
 
 
+class SourceSection(BaseModel):
+    """A section of a cited page, shown as a small sub-link inside the page's source chip."""
+    title: str
+    url: str
+
+
 class RetrievedSource(BaseModel):
     document: str
     chunk_index: int
@@ -65,6 +71,8 @@ class RetrievedSource(BaseModel):
     title: str = ""
     section: str = ""
     url: str = ""  # Clickable Docusaurus URL (e.g., /client/user-guide/home#page-features)
+    label: str = ""  # Chip text after grouping by page, e.g. "Pricing (Dashboard) – Feature comparison and tools"
+    sections: list[SourceSection] = Field(default_factory=list)  # cited sections, when the chip is a whole page
     snippet: str = ""
     distance: float = 0.0
     bm25_score: float = 0.0

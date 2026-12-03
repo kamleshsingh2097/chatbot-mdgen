@@ -40,8 +40,9 @@ function requireKey() {
 
 const headers = () => ({ 'Content-Type': 'application/json', 'X-Portal-Key': PORTAL_KEY });
 
-// Backend sources -> the {title, url} chips the widget shows (text only, de-duplicated)
+// Backend sources -> the chips the widget shows: one per page, with its cited sections as sub-links
 function mapSources(sources = []) {
+  const link = (url) => (url && DOCS_BASE ? `${DOCS_BASE}${url}` : null);
   const seen = new Set();
   const out = [];
   for (const s of sources) {
@@ -49,8 +50,10 @@ function mapSources(sources = []) {
     if (seen.has(id)) continue;
     seen.add(id);
     out.push({
-      title: s.section ? `${s.title || s.document}: ${s.section}` : s.title || s.document,
-      url: s.url && DOCS_BASE ? `${DOCS_BASE}${s.url}` : null,
+      // `label` is set by the backend (grouped by page); the fallback keeps older saved chats working
+      title: s.label || (s.section ? `${s.title || s.document}: ${s.section}` : s.title || s.document),
+      url: link(s.url),
+      sections: (s.sections || []).map((sec) => ({ title: sec.title, url: link(sec.url) })),
     });
   }
   return out;

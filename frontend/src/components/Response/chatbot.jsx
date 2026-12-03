@@ -67,15 +67,30 @@ export default function Chatbot({
           </div>
           <div className="scout-source-list">
             {message.sources.map((source, index) => (
-              <a
-                key={`${source.title}-${index}`}
-                href={source.url || '#'}
-                target={source.url ? '_blank' : undefined}
-                rel="noreferrer"
-              >
-                <span>{index + 1}</span>
-                {source.title}
-              </a>
+              <div className="scout-source-item" key={`${source.title}-${index}`}>
+                <a
+                  href={source.url || '#'}
+                  target={source.url ? '_blank' : undefined}
+                  rel="noreferrer"
+                >
+                  <span>{index + 1}</span>
+                  {source.title}
+                </a>
+                {source.sections?.length > 0 && (
+                  <div className="scout-source-sections">
+                    {source.sections.map((section) => (
+                      <a
+                        key={section.url || section.title}
+                        href={section.url || '#'}
+                        target={section.url ? '_blank' : undefined}
+                        rel="noreferrer"
+                      >
+                        {section.title}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </div>

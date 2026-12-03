@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any, Callable
 
 from google import genai
@@ -17,7 +18,7 @@ from app.chat.utils import build_retry_queries, extract_used_source_ids, select_
 from app.config import settings
 from app.llm.base import BaseLLMClient, BaseRetriever
 from app.core.logger import get_logger, log_token_usage
-from app.schemas import ChatResponse, RetrievedSource, TokenUsage
+from app.schemas import ChatResponse, RetrievedSource, SourceSection, TokenUsage
 
 logger = get_logger(__name__)
 
@@ -207,6 +208,65 @@ def build_sources(chunks: list[dict[str, Any]], static_root: Path | None) -> lis
         )
         for chunk in chunks
     ]
+
+
+def _page_url(url: str) -> str:
+    return (url or "").split("#", 1)[0]
+
+
+def _leaf_section(section: str) -> str:
+    return (section or "").split(" > ")[-1].strip()
+
+
+def _prettify_segment(segment: str) -> str:
+    return segment.replace("-", " ").replace("_", " ").strip().title()
+
+
+def _page_area(url: str) -> str:
+    """Folder part of a page route, used to tell same-named pages apart: /dashboard/pricing -> "Dashboard"."""
+    route = urlparse(_page_url(url)).path.strip("/")
+    folders = [seg for seg in route.split("/")[:-1] if seg]
+    return " / ".join(_prettify_segment(seg) for seg in folders) or "Top level"
+
+
+def group_sources(sources: list[RetrievedSource]) -> list[RetrievedSource]:
+    """
+    One source chip per PAGE instead of one per chunk.
+      - Same-titled pages get their folder in brackets:  "Pricing (Explore)" / "Pricing (Dashboard)".
+      - Only one section of a page was cited  -> the chip names it and links straight to it:
+            "Pricing (Dashboard) – Feature comparison and tools"  ->  /dashboard/pricing#feature-comparison-and-tools
+      - The page itself (or several sections) was cited -> one chip for the page, with the sections as sub-links.
+    """
+    groups: dict[str, dict] = {}
+    for src in sources:
+        page = _page_url(src.url) or src.document
+        group = groups.setdefault(page, {"base": src, "whole_page": False, "sections": {}})
+        leaf = _leaf_section(src.section)
+        if not leaf or leaf.casefold() == (src.title or "").strip().casefold():
+            group["whole_page"] = True  # intro text of the page, not a named sub-section
+        else:
+            group["sections"].setdefault(src.url or page, leaf)
+
+    title_counts: dict[str, int] = {}
+    for group in groups.values():
+        key = (group["base"].title or group["base"].document).casefold()
+        title_counts[key] = title_counts.get(key, 0) + 1
+
+    grouped: list[RetrievedSource] = []
+    for page, group in groups.items():
+        base: RetrievedSource = group["base"]
+        title = base.title or base.document
+        label = f"{title} ({_page_area(page)})" if title_counts[title.casefold()] > 1 else title
+
+        sections = [SourceSection(title=leaf, url=url) for url, leaf in group["sections"].items()]
+        if len(sections) == 1 and not group["whole_page"]:
+            label = f"{label} – {sections[0].title}"
+            url, sections = sections[0].url, []
+        else:
+            url = page if base.url else ""
+
+        grouped.append(base.model_copy(update={"label": label, "url": url, "sections": sections}))
+    return grouped
 
 
 class GeminiLLMClient(BaseLLMClient):
@@ -458,7 +518,7 @@ class GeminiLLMClient(BaseLLMClient):
                 portal_id, how, [c["source_id"] for c in selected], len(tracker.chunks),
             )
             if selected:
-                mode, answer, sources = "rag", text, build_sources(selected, static_root)
+                mode, answer, sources = "rag", text, group_sources(build_sources(selected, static_root))
             else:
                 mode, answer, sources = "direct", text, []
 

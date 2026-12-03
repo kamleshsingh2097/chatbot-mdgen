@@ -6,7 +6,8 @@ Run from backend/:   python -m unittest discover -s tests -v
 import unittest
 
 from app.chat.utils import extract_used_source_ids, fallback_source_chunks, select_source_chunks
-from app.llm.client import SearchTracker, make_search_tool
+from app.llm.client import SearchTracker, group_sources, make_search_tool
+from app.schemas import RetrievedSource
 
 
 def chunk(source_id, score):
@@ -98,6 +99,49 @@ class ToolIdTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in second], ["S2", "S3"])  # chunk b keeps its id
         self.assertEqual([x["source_id"] for x in tracker.chunks], ["S1", "S2", "S3"])
         self.assertNotIn("rrf_score", first[0])  # scores are not shown to the model
+
+
+def src(url, section="", title="Pricing", doc=None):
+    return RetrievedSource(
+        document=doc or url, chunk_index=0, portal="p", title=title, section=section, url=url
+    )
+
+
+class GroupSourcesTests(unittest.TestCase):
+    def test_same_titled_pages_are_told_apart(self):
+        out = group_sources([src("/explore/pricing"), src("/dashboard/pricing")])
+        self.assertEqual([s.label for s in out], ["Pricing (Explore)", "Pricing (Dashboard)"])
+
+    def test_only_a_section_cited_links_straight_to_it(self):
+        out = group_sources([
+            src("/explore/pricing"),
+            src("/dashboard/pricing#feature-comparison-and-tools", "Feature comparison and tools"),
+        ])
+        self.assertEqual(out[1].label, "Pricing (Dashboard) – Feature comparison and tools")
+        self.assertEqual(out[1].url, "/dashboard/pricing#feature-comparison-and-tools")
+        self.assertEqual(out[1].sections, [])
+
+    def test_page_and_its_section_become_one_chip_with_a_sub_link(self):
+        out = group_sources([
+            src("/explore/pricing"),
+            src("/dashboard/pricing"),
+            src("/dashboard/pricing#feature-comparison-and-tools", "Pricing > Feature comparison and tools"),
+        ])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[1].label, "Pricing (Dashboard)")
+        self.assertEqual(out[1].url, "/dashboard/pricing")
+        self.assertEqual([(x.title, x.url) for x in out[1].sections],
+                         [("Feature comparison and tools", "/dashboard/pricing#feature-comparison-and-tools")])
+
+    def test_unique_title_has_no_brackets(self):
+        out = group_sources([src("/dashboard/pricing"), src("/about/team", title="Team")])
+        self.assertEqual([s.label for s in out], ["Pricing", "Team"])
+
+    def test_several_sections_of_one_page_make_one_chip(self):
+        out = group_sources([src("/a/x#one", "One"), src("/a/x#two", "Two")])
+        self.assertEqual(len(out), 1)
+        self.assertEqual([x.title for x in out[0].sections], ["One", "Two"])
+        self.assertEqual(out[0].url, "/a/x")
 
 
 if __name__ == "__main__":

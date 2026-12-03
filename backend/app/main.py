@@ -238,7 +238,7 @@ async def run_chat(
                     "answer": response.answer,
                     "mode": response.mode,
                     "sources": [
-                        src.model_dump(include={"document", "chunk_index", "title", "section", "url"})
+                        src.model_dump(include={"document", "chunk_index", "title", "section", "url", "label", "sections"})
                         for src in response.sources
                     ],
                     "usage": response.usage.model_dump(),
