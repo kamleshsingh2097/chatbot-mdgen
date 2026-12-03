@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote
 import yaml
 
+from app.config import settings
 from app.core.logger import get_logger
 from app.retrieval.urls import build_docusaurus_url
 
@@ -22,6 +23,12 @@ logger = get_logger(__name__)
 
 DOC_EXTENSIONS = (".mdx", ".md")
 MIN_SECTION_WORDS = 25
+
+# Bump when chunking or link rules change so every page is re-indexed on the next sync.
+CHUNKER_VERSION = "2"
+# No chunk may be much bigger than the embedding model can read (~512 tokens): oversized code blocks,
+# tables and lists are cut into pieces of at most this many words / characters.
+MAX_CHUNK_CHARS = 1800
 
 FRONTMATTER_RE = re.compile(r"^\ufeff?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)")
 IMPORT_RE = re.compile(r"^\s*import\s+.*?;?\s*$")
@@ -165,24 +172,103 @@ def _split_sections(body: str) -> list[tuple[str, list[str]]]:
     return sections
 
 
+_TABLE_SEPARATOR_RE = re.compile(r"^\|?[\s:|-]+\|?$")
+
+
+def _slice_long_line(line: str, max_words: int, max_chars: int) -> list[str]:
+    """Cut one huge line (e.g. minified JSON) into pieces that respect both limits."""
+    pieces: list[str] = []
+    current: list[str] = []
+    for token in line.split(" "):
+        while len(token) > max_chars:  # a single token longer than the limit: slice by characters
+            if current:
+                pieces.append(" ".join(current)); current = []
+            pieces.append(token[:max_chars]); token = token[max_chars:]
+        candidate = current + [token]
+        if current and (len(candidate) > max_words or len(" ".join(candidate)) > max_chars):
+            pieces.append(" ".join(current)); current = [token]
+        else:
+            current = candidate
+    if current:
+        pieces.append(" ".join(current))
+    return pieces
+
+
+def _split_oversized(block: str, max_words: int, max_chars: int) -> list[str]:
+    """
+    Cut a block that is too big for one chunk into line-based pieces. Each piece stays a valid block:
+    code pieces keep their ``` fences, table pieces repeat the header row.
+    """
+    if len(block.split()) <= max_words and len(block) <= max_chars:
+        return [block]
+
+    lines = block.split("\n")
+    head, tail, body = "", "", lines
+    if FENCE_RE.match(lines[0]):
+        head = lines[0]
+        has_close = len(lines) > 1 and lines[-1].strip().startswith("```")
+        body = lines[1:-1] if has_close else lines[1:]
+        tail = "```"
+    elif lines[0].lstrip().startswith("|"):
+        header_count = 2 if len(lines) > 1 and _TABLE_SEPARATOR_RE.match(lines[1].strip()) else 1
+        head = "\n".join(lines[:header_count])
+        body = lines[header_count:]
+
+    overhead_words = len(head.split()) + len(tail.split())
+    overhead_chars = len(head) + len(tail) + 2
+    piece_words = max(20, max_words - overhead_words)
+    piece_chars = max(300, max_chars - overhead_chars)
+
+    pieces: list[list[str]] = []
+    current: list[str] = []
+    cur_words = cur_chars = 0
+    for line in body:
+        fragments = (
+            _slice_long_line(line, piece_words, piece_chars)
+            if len(line.split()) > piece_words or len(line) > piece_chars
+            else [line]
+        )
+        for fragment in fragments:
+            words, chars = len(fragment.split()), len(fragment) + 1
+            if current and (cur_words + words > piece_words or cur_chars + chars > piece_chars):
+                pieces.append(current); current, cur_words, cur_chars = [], 0, 0
+            current.append(fragment); cur_words += words; cur_chars += chars
+    if current:
+        pieces.append(current)
+
+    return ["\n".join(part for part in (head, "\n".join(piece), tail) if part) for piece in pieces]
+
+
 def _pack_blocks(blocks: list[str], chunk_size: int) -> list[str]:
     """
-    Pack atomic blocks into chunks up to `chunk_size` words without ever
-    splitting a code block, Mermaid diagram, or table mid-block.
+    Pack blocks into chunks up to `chunk_size` words. Code blocks, Mermaid diagrams and tables are kept
+    together, unless one alone is bigger than a chunk can hold: then it is cut into valid pieces.
     """
+    max_words = max(chunk_size * 2, 40)
+    expanded: list[str] = []
+    for block in blocks:
+        expanded.extend(_split_oversized(block, max_words, MAX_CHUNK_CHARS))
+    blocks = expanded
+
     chunks: list[str] = []
     current_blocks: list[str] = []
     current_words = 0
+    current_chars = 0
 
     for block in blocks:
         block_words = len(block.split())
-        if current_blocks and (current_words + block_words > chunk_size):
+        block_chars = len(block) + 2
+        if current_blocks and (
+            current_words + block_words > chunk_size or current_chars + block_chars > MAX_CHUNK_CHARS
+        ):
             chunks.append("\n\n".join(current_blocks))
             current_blocks = [block]
             current_words = block_words
+            current_chars = block_chars
         else:
             current_blocks.append(block)
             current_words += block_words
+            current_chars += block_chars
 
     if current_blocks:
         chunks.append("\n\n".join(current_blocks))
@@ -242,8 +328,11 @@ def parse_document(
                 "url": url,
             })
 
+    link_rules = (
+        f"{settings.PORTAL_BASE_URLS.get(doc_portal, '')}|{settings.PORTAL_DOCS_ROOTS.get(doc_portal, '')}"
+    )
     digest = hashlib.sha256(
-        f"{chunk_size}|{MIN_SECTION_WORDS}|{doc_portal}|".encode()
+        f"{CHUNKER_VERSION}|{chunk_size}|{MIN_SECTION_WORDS}|{doc_portal}|{link_rules}|".encode()
         + raw_text.encode("utf-8")
     ).hexdigest()
 

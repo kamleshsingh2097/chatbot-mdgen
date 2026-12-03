@@ -98,8 +98,17 @@ class Settings:
         "admin": os.getenv("DOCS_FOLDER_ADMIN", "admin-documentation").strip().strip("/"),
     }
 
-    # Per-portal Docusaurus base URLs for citation links.
-    # Empty = use the portal's docs folder name, e.g. /client-documentation
+    # Where each portal's Docusaurus site starts inside its docs folder. Docusaurus serves the pages of
+    # that sub-folder at the site root (docs: { path: ..., routeBasePath: '/' } in docusaurus.config.js),
+    # so this part is NOT in the page URL. Defaults match the GovCon360 docusaurus.config.js.
+    PORTAL_DOCS_ROOTS: dict[str, str] = {
+        "public": os.getenv("DOCS_ROOT_PUBLIC", "user-guide").strip().strip("/"),
+        "client": os.getenv("DOCS_ROOT_CLIENT", "user-guide").strip().strip("/"),
+        "admin": os.getenv("DOCS_ROOT_ADMIN", "").strip().strip("/"),
+    }
+
+    # Path prefix in front of every page URL (the site's baseUrl path). Empty = the site root.
+    # The host itself (https://docs.example.com) is added by the frontend (VITE_DOCS_BASE_URL).
     PORTAL_BASE_URLS: dict[str, str] = {
         "client": os.getenv("BASE_URL_CLIENT", "").strip().rstrip("/"),
         "public": os.getenv("BASE_URL_PUBLIC", "").strip().rstrip("/"),
