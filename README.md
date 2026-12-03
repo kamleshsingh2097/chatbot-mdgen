@@ -3,86 +3,82 @@
 
 A documentation assistant that answers questions **only** from your Docusaurus (`.md` / `.mdx`) docs. It serves three strictly isolated portals (`public`, `client`, `admin`), each with its own FAISS + BM25 index, access key and chat sessions. A FastAPI backend does the retrieval and answer generation (Gemini with tool calling), and a React widget ("Scout") provides the chat UI.
 
-```text
-+--------------------------------------------------------------------------+
-| docusaurus/docs/{portal}/*.md | *.mdx   (public, client, admin)          |
-+--------------------------------------------------------------------------+
-                                      |
-                                      | startup / POST /sync / ingest.py
-                                      v
-+--------------------------------------------------------------------------+
-|                        DOC SYNC FLOW (per portal)                        |
-+--------------------------------------------------------------------------+
-| 1. Load .md/.mdx + parse YAML frontmatter                                |
-| 2. Split by ## / ### headings (code, Mermaid, tables are never cut)      |
-| 3. Pack into chunks (CHUNK_WORDS = 160)                                  |
-| 4. SHA-256 hash vs manifest -> added / updated / removed                 |
-| 5. Embed chunks (BAAI/bge-small-en-v1.5)                                 |
-| 6. Update FAISS IndexFlatL2 + BM25 index                                 |
-| 7. Save faiss.index, chunks.json, .index-manifest.json                   |
-| 8. Rebuild starter questions (LLM) if docs changed                       |
-+--------------------------------------------------------------------------+
-                                      |
-                                      | indexes used by every query below
-                                      v
-+--------------------------------------------------------------------------+
-| CLIENT: React widget (Scout)  --  POST /api/v1/chat/stream               |
-| Header: X-Portal-Key   Body: question, portal_id, session_id             |
-+--------------------------------------------------------------------------+
-                                      |
-                                      v
-+--------------------------------------------------------------------------+
-|                             USER QUERY FLOW                              |
-+--------------------------------------------------------------------------+
-| 1. Rate limit (per IP, sliding window)                         [429]     |
-| 2. Portal auth: portal_id allowlist + X-Portal-Key             [403]     |
-| 3. Pydantic validation: not empty, <= 300 words                [422]     |
-| 4. PII masking (SSN, email, phone, UEI, CAGE, NAICS...)                  |
-| 5. Small-talk shortcut? -> instant reply, no search, no LLM              |
-| 6. Token budget: summary + exact values + recent history       [413]     |
-|    + new message                                                         |
-+--------------------------------------------------------------------------+
-                                      |
-                                      v
-+--------------------------------------------------------------------------+
-|                     AGENT (Gemini + function tools)                      |
-+--------------------------------------------------------------------------+
-| [Greeting / small talk]  -> mode: "direct", sources: []                  |
-| [Follow-up question]     -> reformulate_question_from_history()          |
-|                             then search_knowledge_base(query)            |
-| [Standalone question]    -> search_knowledge_base(query)                 |
-+--------------------------------------------------------------------------+
-                                      |
-                                      v
-+--------------------------------------------------------------------------+
-|                      HYBRID SEARCH + RELEVANCE GATE                      |
-+--------------------------------------------------------------------------+
-| 1. Dense search: FAISS top-N candidates                                  |
-| 2. Keyword search: BM25 top-N candidates                                 |
-| 3. Reciprocal Rank Fusion -> top-K (K = 4)                               |
-| 4. Gate: distance <= REFUSAL_DISTANCE  OR  bm25 >= BM25_MIN_SCORE        |
-|                                                                          |
-|    Nothing passes -> retry (max 3): original -> + last topic ->          |
-|                      keywords only. Still nothing:                       |
-|                      mode: "refusal", sources: []                        |
-|                      "I do not know based on the current portal's        |
-|                       documentation."                                    |
-|                                                                          |
-|    Chunks pass    -> tagged S1, S2... -> mode: "rag"                     |
-|                      answer grounded only in those chunks                |
-+--------------------------------------------------------------------------+
-                                      |
-                                      v
-+--------------------------------------------------------------------------+
-|                        RESPONSE & SESSION UPDATE                         |
-+--------------------------------------------------------------------------+
-| 1. Parse trailing [[sources: S1, S3]] -> server builds citations         |
-| 2. Fallback model on error / timeout (all fail -> friendly refusal)      |
-| 3. Save PII-masked turn to sessions.json                                 |
-| 4. Background task folds old messages into a rolling summary             |
-| 5. SSE events: status... -> answer -> done                               |
-+--------------------------------------------------------------------------+
-```
+<pre style="white-space: pre; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: 12px; line-height: 1.2;">
++----------------------------------------------+            +------------------------------------------------------------------+
+| docusaurus/docs/{portal}/                    |            | CLIENT: React widget (Scout)                                     |
+| *.md | *.mdx  (public/client/admin)          |            | POST /api/v1/chat/stream                                         |
+|                                              |            | Header: X-Portal-Key                                             |
+| Triggered by: startup (AUTO_SYNC),           |            | Body: question, portal_id, session_id                            |
+| POST /api/v1/sync, or ingest.py              |            +------------------------------------------------------------------+
++----------------------------------------------+                                              |
+                        |                                                                     v
+                        v                                   +------------------------------------------------------------------+
++----------------------------------------------+            |                         USER QUERY FLOW                          |
+|          DOC SYNC FLOW (per portal)          |            +------------------------------------------------------------------+
++----------------------------------------------+            | 1. Rate limit (per IP, sliding window)                           |
+| 1. Load .md/.mdx + YAML frontmatter          |            |      |---&gt; [Exceeded] -&gt; 429                                     |
+| 2. Split by ## / ### headings                |            | 2. Portal auth: portal_id allowlist + X-Portal-Key               |
+|    (code, Mermaid, tables never cut)         |            |      |---&gt; [Bad portal] -&gt; 400   [Bad key] -&gt; 403                |
+| 3. Pack into chunks (CHUNK_WORDS=160)        |            | 3. Pydantic validation: empty / &gt; 300 words                      |
+| 4. SHA-256 hash vs manifest                  |            |      |---&gt; [Fail] -&gt; 422                                         |
+|    |---&gt; added / updated / removed           |            | 4. PII masking (SSN, email, phone, UEI, CAGE, NAICS)             |
+|    |---&gt; unchanged: skipped                  |            | 5. Query normalization (expand chat shorthand)                   |
+| 5. Embed chunks                              |            | 6. Small-talk shortcut?  -&gt; instant reply, no LLM                |
+|    (BAAI/bge-small-en-v1.5)                  |            | 7. Token budget: summary + exact values + recent                 |
+| 6. Update FAISS IndexFlatL2 + BM25           |            |    history + new message                                         |
+| 7. Save faiss.index, chunks.json,            |            |      |---&gt; [Message too long] -&gt; 413                             |
+|    .index-manifest.json                      |            +------------------------------------------------------------------+
+| 8. Rebuild starter questions (LLM)           |                                              |
+|    only if the docs changed                  |                                              v
++----------------------------------------------+            +------------------------------------------------------------------+
+                        |                                   |          AGENT DECISION TREE (Gemini + function tools)           |
+                        |                                   +------------------------------------------------------------------+
+                        |                                   | |---&gt; [Greeting / small talk]                                    |
+                        |                                   | |     Mode: "direct" | Sources: [] | 0 tokens                    |
+                        |                                   | |                                                                |
+                        |                                   | |---&gt; [Follow-up / ambiguous question]                           |
+                        |                                   | |     Calls: reformulate_question_from_history()                 |
+                        |                                   | |     Then:  search_knowledge_base(query)                        |
+                        |                                   | |                                                                |
+                        |                                   | +---&gt; [Standalone question]                                      |
+                        |                                   |       Calls: search_knowledge_base(query)                        |
+                        |                                   +------------------------------------------------------------------+
+                        |                                                                     |
+                        |                                                                     v
+                        v                                   +------------------------------------------------------------------+
++----------------------------------------------+            |                  HYBRID SEARCH & RELEVANCE GATE                  |
+|              PER-PORTAL INDEXES              |            +------------------------------------------------------------------+
++----------------------------------------------+            | 1. Dense search: FAISS top-N candidates                          |
+| data/indexes/{portal}/                       |            | 2. Keyword search: BM25 top-N candidates                         |
+|   faiss.index                                |            | 3. Reciprocal Rank Fusion -&gt; top-K (K = 4)                       |
+|   chunks.json                                | ---------&gt; | 4. Gate: distance &lt;= REFUSAL_DISTANCE                            |
+|   .index-manifest.json                       |            |          OR bm25 &gt;= BM25_MIN_SCORE                               |
+|   suggestions.json                           |            |    |                                                             |
+|                                              |            |    |-&gt; [Nothing passes] retry (max 3):                           |
+| Separate index + key + sessions              |            |    |     original -&gt; + last topic -&gt; keywords only               |
+| for public, client and admin                 |            |    |     Still nothing:                                          |
++----------------------------------------------+            |    |     Mode: "refusal" | Sources: []                           |
+                                                            |    |     "I do not know based on the current                     |
+                                                            |    |      portal's documentation."                               |
+                                                            |    |                                                             |
+                                                            |    +-&gt; [Chunks pass] tagged S1, S2...                            |
+                                                            |          Mode: "rag" | answer grounded in them                   |
+                                                            +------------------------------------------------------------------+
+                                                                                              |
+                                                                                              v
+                                                            +------------------------------------------------------------------+
+                                                            |                    RESPONSE & SESSION UPDATE                     |
+                                                            +------------------------------------------------------------------+
+                                                            | 1. Parse trailing [[sources: S1, S3]];                           |
+                                                            |    server builds the citations (title, section, URL)             |
+                                                            | 2. Fallback model on error / timeout                             |
+                                                            |    (all models fail -&gt; friendly refusal)                         |
+                                                            | 3. Save PII-masked turn to sessions.json                         |
+                                                            | 4. Background task folds old messages into a                     |
+                                                            |    rolling summary                                               |
+                                                            | 5. SSE events: status... -&gt; answer -&gt; done                       |
+                                                            +------------------------------------------------------------------+
+</pre>
 
 ---
 
@@ -99,6 +95,7 @@ chatbot-mdgen/
 │   │   ├── retrieval/            # Loader, chunker, embedder, FAISS/BM25 store, URL builder
 │   │   ├── chat/                 # Context budget, sessions, starter questions, small talk
 │   │   └── core/                 # Auth, PII masking, rate limiter, logger
+│   ├── tests/                    # unittest suites (context budget, docs loader, sources)
 │   ├── ingest.py                 # CLI for manual/incremental indexing
 │   ├── requirements.txt
 │   └── .env.example
@@ -107,10 +104,11 @@ chatbot-mdgen/
 │   ├── src/services/scoutApi.js      # Streaming API client
 │   ├── src/portals.js                # Portal labels + fallback starter questions
 │   └── .env.example
+├── docusaurus/                   # Docusaurus 3 site: the docs the chatbot indexes (add docs/ and static/)
 └── LICENSE
 ```
 
-> The Docusaurus site is **not** included in this repository. The backend expects it as a sibling folder (`../docusaurus`, configurable via `DOCUSAURUS_DIR`) containing `docs/` and `static/`.
+> The `docusaurus/` folder ships the site configuration (`docusaurus.config.js`, `sidebars.js`, theme code) but **not your content**: `docs/` and `static/` are git-ignored. Add them before indexing. The backend reads them from `../docusaurus` (configurable via `DOCUSAURUS_DIR`). `DOCS_PORTAL=user|client|admin` selects which portal the site builds.
 
 ---
 
@@ -333,7 +331,8 @@ Copy `backend/.env.example` to `backend/.env`. Key variables:
 | `MAX_SEARCH_ATTEMPTS`             | `3`                                      | Search retries per question.                                            |
 | `DOCUSAURUS_DIR`                  | `../docusaurus`                          | Location of the Docusaurus project (`docs/` and `static/`).             |
 | `DOCS_FOLDER_CLIENT` / `_PUBLIC` / `_ADMIN` | `client-documentation` / `govcon360-system-documentation` / `admin-documentation` | Docs folder for each portal. |
-| `BASE_URL_CLIENT` / `_PUBLIC` / `_ADMIN` | *(empty)*                         | Override the URL prefix used in citation links.                         |
+| `DOCS_ROOT_PUBLIC` / `_CLIENT` / `_ADMIN` | `user-guide` / `user-guide` / *(empty)* | Folder inside each portal's docs folder where its Docusaurus site starts (not part of the page URL). |
+| `BASE_URL_CLIENT` / `_PUBLIC` / `_ADMIN` | *(empty)*                         | Path prefix (site `baseUrl`) added in front of citation links.          |
 | `INDEXES_DIR` / `SESSIONS_DIR` / `LOGS_DIR` | `./data/indexes` / `./data/sessions` / `./logs` | Storage locations.                                  |
 | `AUTO_SYNC`                       | `true`                                   | Sync docs automatically on startup.                                     |
 | `PORTAL_KEY_CLIENT` / `_PUBLIC` / `_ADMIN` | *(required)*                      | Per-portal secrets. An empty key makes that portal's endpoints return `500`. |
@@ -342,6 +341,7 @@ Copy `backend/.env.example` to `backend/.env`. Key variables:
 | `RATE_LIMIT_REQUESTS` / `_WINDOW_SECONDS` | `30` / `60`                      | Per-IP rate limit.                                                      |
 | `TRUST_PROXY`                     | `false`                                  | Set `true` only behind a proxy that overwrites `X-Forwarded-For`.       |
 | `SUGGESTIONS_ENABLED` / `_COUNT` / `_MAX_PAGES` | `true` / `5` / `60`        | Starter-question generation.                                            |
+| `MAX_HISTORY_TURNS`               | `6`                                      | Max past turns accepted from a stateless client (`history` is capped at 2x this). |
 | `MODEL_CONTEXT_WINDOW`, `RESERVED_FOR_OUTPUT`, `HISTORY_BUDGET`, `SUMMARY_MAX_TOKENS`, `MIN_RECENT_MESSAGES`, `MAX_INPUT_TOKENS`, `OVERHEAD_RESERVE_TOKENS` | `32000`, `1500`, `4000`, `400`, `4`, `4000`, `3500` | Token-budget tuning. Checked at startup by `validate_budget()`. |
 
 Generate a strong key with:
@@ -366,7 +366,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 ### Prerequisites
 * Python 3.10+ and Node.js 18+
 * A Google Gemini API key
-* The Docusaurus project placed at `../docusaurus` (relative to `backend/`) with your docs in `docs/`
+* Your docs in `docusaurus/docs/` (the Docusaurus project sits at `../docusaurus` relative to `backend/`)
 
 ### Backend
 ```bash
@@ -405,6 +405,12 @@ npm run dev
 ```
 
 Other scripts: `npm run build` (production bundle), `npm run preview`, `npm run lint`.
+
+### Tests
+```bash
+cd backend
+python -m unittest discover -s tests -v
+```
 
 ---
 
