@@ -7,6 +7,10 @@ A documentation assistant that answers questions **only** from your Docusaurus (
 
 *Scout in expanded view: chat history on the left, a grounded answer with source chips on the right.*
 
+## How It Works
+
+Docs are indexed for each portal (left), and each question is answered from that index (right).
+
 <pre style="white-space: pre; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: 12px; line-height: 1.2;">
 +----------------------------------------------+            +------------------------------------------------------------------+
 | docusaurus/docs/{portal}/                    |            | CLIENT: React widget (Scout)                                     |
