@@ -3,6 +3,10 @@
 
 A documentation assistant that answers questions **only** from your Docusaurus (`.md` / `.mdx`) docs. It serves three strictly isolated portals (`public`, `client`, `admin`), each with its own FAISS + BM25 index, access key and chat sessions. A FastAPI backend does the retrieval and answer generation (Gemini with tool calling), and a React widget ("Scout") provides the chat UI.
 
+![Scout expanded view with chat history and a cited answer](assets/chat-expanded-view.png)
+
+*Scout in expanded view: chat history on the left, a grounded answer with source chips on the right.*
+
 <pre style="white-space: pre; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: 12px; line-height: 1.2;">
 +----------------------------------------------+            +------------------------------------------------------------------+
 | docusaurus/docs/{portal}/                    |            | CLIENT: React widget (Scout)                                     |
@@ -205,6 +209,22 @@ A floating chat widget built with React 19, Vite and `react-markdown` (+ GFM):
 
 ---
 
+### Widget screenshots
+
+![Scout widget showing starter questions on the client portal](assets/starter-questions.png)
+
+*Starter questions shown when a new chat opens.*
+
+![Chat history panel with the rename and delete menu](assets/chat-history.png)
+
+*Chat history with rename and delete options.*
+
+![Editing the last question in the widget](assets/edit-last-question.png)
+
+*Editing the last question.*
+
+---
+
 ## 3. Doc Sync Pipeline Walkthrough
 
 ```
@@ -245,6 +265,28 @@ Triggered by any of: server startup (`AUTO_SYNC=true`), `POST /api/v1/sync`, or 
 8. **Error safeguards**: if the primary model fails or times out, the fallback model is tried; if all models fail, the response degrades to a friendly `refusal`-mode message instead of a raw `500`.
 9. **Persistence** (when `session_id` is sent): the masked turn is saved with its token counts; if older messages fell out of the budget, a background task updates the rolling summary.
 10. **Response**: `/chat` returns the JSON `ChatResponse`. `/chat/stream` emits SSE events: `status` (progress), `answer` (full payload), `error`, and `done`.
+
+---
+
+### What the response modes look like
+
+**Small talk (`direct`)**: an instant reply with no tokens used.
+
+![Instant greeting reply](assets/small-talk-reply.png)
+
+*A greeting on the client portal.*
+
+**Grounded answer (`rag`)**: the answer ends with server-built sources.
+
+![Pricing answer with source chips](assets/answer-with-sources.png)
+
+*A pricing question on the public portal.*
+
+**Refusal (`refusal`)**: each portal only answers from its own docs.
+
+![Client portal declining a pricing question](assets/portal-isolation-refusal.png)
+
+*The same pricing question on the client portal is declined.*
 
 ---
 
